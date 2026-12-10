@@ -1,8 +1,8 @@
-# PS5 emulation on macOS
+# Kyty-Mac
 
 **An experimental PlayStation 5 emulator focused on Apple Silicon and Metal.**
 
-This project is evolving from the KytyPlus lineage toward an independent identity. The repository name and existing executable names are retained for now to avoid breaking builds, configurations and scripts.
+Kyty-Mac is an independent macOS-first development project derived from the KytyPlus lineage. It prioritizes Metal and Apple Silicon while retaining the existing `kyty_emulator` CLI and guest ABI for compatibility. See [credits and upstream lineage](CREDITS.md).
 
 Native Metal rendering is the primary graphics direction on macOS. The emulator itself currently executes x86-64 code, using Rosetta 2 on Apple Silicon; it is **not a native ARM64 PS5 emulator**.
 
@@ -53,8 +53,8 @@ The renderer shares resource tracking, scheduling and caches with inherited infr
 Use an Apple Silicon Mac with Rosetta 2, Xcode/Command Line Tools (Apple Clang and the macOS SDK), Git, CMake 3.24+, Ninja and `glslangValidator` (Xcode 26 SDK). A Qt 6 installation supporting the target architecture is needed only for the optional launcher.
 
 ```sh
-git clone --branch reorganization/metal-macos --recurse-submodules https://github.com/c0ncerta/KytyPlus.git
-cd KytyPlus
+git clone --recurse-submodules https://github.com/c0ncerta/kyty-mac.git
+cd kyty-mac
 git submodule update --init --recursive
 
 cmake -S . -B _Build/macos -G Ninja \

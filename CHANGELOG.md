@@ -2,6 +2,11 @@
 
 Changes are recorded by source commit until the independently named project adopts a release policy. This file does not announce a release or claim game playability.
 
+## Unreleased — Kyty-Mac identity
+
+- Adopt the independent Kyty-Mac identity, GitHub repository destination and macOS application bundle.
+- Keep the existing CLI, guest ABI, namespaces and environment variables to avoid compatibility regressions.
+
 ## Unreleased — macOS Metal consolidation
 
 ### Existing implementation checkpoint

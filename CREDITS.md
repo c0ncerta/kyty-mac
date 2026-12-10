@@ -1,8 +1,9 @@
 # Credits and attribution
 
-This project derives from open-source emulator development across multiple repositories. Its evolving independent identity does not change the authorship or license of inherited work.
+Kyty-Mac derives from open-source emulator development across multiple repositories. Its evolving independent identity does not change the authorship or license of inherited work.
 
-- [KytyPlus](https://github.com/Coder787-source/KytyPlus): immediate upstream; emulator, package, graphics and cross-platform infrastructure inherited by this fork.
+- [c0ncerta/KytyPlus](https://github.com/c0ncerta/KytyPlus): parent development fork, including macOS Metal work.
+- [KytyPlus](https://github.com/Coder787-source/KytyPlus): upstream; emulator, package, graphics and cross-platform infrastructure inherited by this fork.
 - [KytyPS5](https://github.com/KytyPS5/KytyPS5): upstream PS5 emulation work.
 - [Kyty](https://github.com/InoriRus/Kyty), by InoriRus: original project; the [MIT notice](LICENSES/Kyty-MIT.txt) is preserved.
 - [shadPS4](https://github.com/shadps4-emu/shadPS4): reference for memory-model and AVPlayer work in the lineage; delegated PS4 execution is separate from PS5 emulation.

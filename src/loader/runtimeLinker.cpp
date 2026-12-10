@@ -2602,7 +2602,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 					EXIT("Executable segment at 0x%016" PRIx64
 					     " does not contain valid x86-64 code "
 					     "(entropy=%.3f, no function prologues found).\n"
-					     "This eboot.bin is still encrypted. KytyPlus does not decrypt SELF\n"
+					     "This eboot.bin is still encrypted. Kyty-Mac does not decrypt SELF\n"
 					     "payloads - provide an already-decrypted eboot (Prospero/ELF).\n",
 					     segment_addr, ent);
 				}

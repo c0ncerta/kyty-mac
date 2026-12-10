@@ -247,7 +247,7 @@ DispatchResult DispatchToShadps4(const std::filesystem::path& eboot_host_path,
 
 	// Create the host window BEFORE launching so the child can be reparented.
 	SDL_Init(SDL_INIT_VIDEO);
-	SDL_Window* host = SDL_CreateWindow("KytyPlus - PS4 (shadPS4)", 1280, 720, SDL_WINDOW_RESIZABLE);
+	SDL_Window* host = SDL_CreateWindow("Kyty-Mac - PS4 (shadPS4)", 1280, 720, SDL_WINDOW_RESIZABLE);
 	HWND host_hwnd = nullptr;
 	if (host) {
 		SDL_SetWindowPosition(host, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);

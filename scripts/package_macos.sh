@@ -30,7 +30,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 cmake --build "$build" --target launcher
 cmake --install "$build" --prefix "$stage"
-app="$stage/KytyPlus.app"
+app="$stage/Kyty-Mac.app"
 guest="$app/Contents/MacOS/kyty_emulator"
 test -f "$guest"
 lipo -verify_arch x86_64 "$guest"
