@@ -621,6 +621,10 @@ if(NOT KYTY_CLANG_CL)
 endif()
 
 if(BUILD_TESTING)
+	add_test(NAME emulator_cli_regression
+		COMMAND ${CMAKE_COMMAND} -DEMULATOR=$<TARGET_FILE:kyty_emulator>
+			-DTEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli-regression
+			-P ${KYTY_TESTS_DIR}/EmulatorCliRegression.cmake)
 	add_test(NAME emulator_user_name_cli
 	         COMMAND $<TARGET_FILE:kyty_emulator> --help --user-name 1234567890123456)
 	add_test(NAME emulator_user_name_too_long
@@ -715,7 +719,7 @@ if(BUILD_TESTING)
 
 	# GPU-independent hosted CI subset. Real-device checks remain registered.
 	set_tests_properties(
-		emulator_user_name_cli emulator_user_name_too_long emulator_present_mode_cli
+		emulator_cli_regression emulator_user_name_cli emulator_user_name_too_long emulator_present_mode_cli
 		emulator_present_mode_invalid shader_capture scalar_provenance image_page_table
 		archive_file bit_array lru_cache shader_vertex_metadata
 		resource_materialization resource_tracking sync_on_address

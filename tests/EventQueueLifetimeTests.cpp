@@ -1,4 +1,5 @@
 #include "kernel/eventQueue.h"
+#include "common/emulatorConfig.h"
 #include "libs/errno.h"
 
 #include <algorithm>
@@ -541,6 +542,7 @@ void TestConcurrentDelete() {
 } // namespace
 
 int main() {
+	Config::Initialize();
 	TestLevelUserEventDelivery();
 	TestPeriodicTimerEvents();
 	TestDuplicateAddPreservesEventState();
@@ -550,6 +552,7 @@ int main() {
 	TestStaleHandleNeverAliasesNewQueue();
 	TestConcurrentCloseCallback();
 	TestConcurrentDelete();
+	Config::Shutdown();
 	std::printf("EventQueueLifetimeTests: all cases passed\n");
 	return 0;
 }
