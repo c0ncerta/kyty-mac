@@ -690,6 +690,108 @@ struct PipelineCache::ProgramCache {
 
 	static constexpr std::size_t MaxStaticKeyWords = 32 + ShaderVertexInputInfo::RES_MAX * 6;
 
+	struct SpirvProgramKey {
+		ShaderType stage   = ShaderType::Unknown;
+		uint64_t   hash_lo = 0;
+		uint64_t   hash_hi = 0;
+		uint32_t   words   = 0;
+
+		bool operator==(const SpirvProgramKey&) const = default;
+	};
+
+	struct SpirvProgramKeyHash {
+		std::size_t operator()(const SpirvProgramKey& k) const {
+			std::size_t h = static_cast<std::size_t>(k.stage);
+			PipelineKeyHash::Mix(h, static_cast<std::size_t>(k.hash_lo));
+			PipelineKeyHash::Mix(h, static_cast<std::size_t>(k.hash_hi));
+			PipelineKeyHash::Mix(h, k.words);
+			return h;
+		}
+	};
+
+	struct CachedSpirvProgram {
+		std::vector<uint32_t> fallback_spirv;
+		ShaderProgram         handle;
+	};
+
+	ShaderProgram FindOrCreateShaderProgram(const char*                        stage_name,
+	                                        const ShaderRecompiler::CompileOptions& options,
+	                                        const ShaderRecompiler::IR::CompiledShaderInfo& compiled,
+	                                        std::vector<uint32_t>&&            spirv,
+	                                        std::span<const uint32_t>          function_code,
+	                                        std::span<const uint32_t>          primary_code) {
+		const XXH128_hash_t spv_hash =
+		    XXH3_128bits(spirv.data(), spirv.size() * sizeof(uint32_t));
+		const SpirvProgramKey key {
+		    .stage   = options.stage,
+		    .hash_lo = spv_hash.low64,
+		    .hash_hi = spv_hash.high64,
+		    .words   = static_cast<uint32_t>(spirv.size()),
+		};
+		auto& bucket = spirv_programs[key];
+		for (const auto& cached: bucket) {
+#if defined(__APPLE__)
+			if (graphics.use_metal && cached.handle.metal_data != nullptr &&
+			    cached.handle.metal_data->spirv == spirv) {
+				return cached.handle;
+			}
+#endif
+			if (!graphics.use_metal && cached.fallback_spirv == spirv) {
+				return cached.handle;
+			}
+		}
+
+#if defined(__APPLE__)
+		if (graphics.use_metal) {
+			auto data           = std::make_shared<MetalShaderVariants>();
+			data->spirv         = std::move(spirv);
+			data->msl_cache_dir = msl_cache_dir;
+			ShaderProgram prog {.id = ++next_shader_id, .module = nullptr, .metal_data = data};
+			data->flat_alias_locations_mask = CollectMetalFlatAliasLocationMask(data->spirv);
+			if (ShaderDiag::ComputeCaptureEnabled() && options.stage == ShaderType::Compute) {
+				const auto& translated_msl = GetOrTranslateMetalShader(prog, false, false);
+				ShaderDiag::CompiledShaderCaptureArtifact artifact;
+				artifact.shader_id                 = prog.id;
+				artifact.shader_hash               = options.shader_hash;
+				artifact.wave_size                 = compiled.wave_size;
+				artifact.host_subgroup_size        = options.input_info.compute != nullptr
+				                                         ? options.input_info.compute->host_subgroup_size
+				                                         : 32u;
+				artifact.lds_size_dwords           = options.input_info.compute != nullptr
+				                                         ? options.input_info.compute->lds_size_dwords
+				                                         : 0u;
+				artifact.scratch_size_dwords       = compiled.scratch_dwords;
+				artifact.user_data_base            = compiled.user_data_base;
+				artifact.emulate_int64_atomics     = options.emulate_int64_atomics;
+				artifact.scalar_graphics_subgroups = options.scalar_graphics_subgroups;
+				artifact.code.reserve(primary_code.size() + function_code.size());
+				artifact.code.insert(artifact.code.end(), primary_code.begin(), primary_code.end());
+				artifact.code.insert(artifact.code.end(), function_code.begin(), function_code.end());
+				artifact.back_code.assign(options.back_code.begin(), options.back_code.end());
+				artifact.spirv                = data->spirv;
+				artifact.msl_source           = translated_msl.msl_source;
+				artifact.msl_entry_point      = translated_msl.entry_point;
+				artifact.argument_buffer_slot = translated_msl.argument_buffer_slot;
+				artifact.push_constant_slot   = translated_msl.push_constant_slot;
+				artifact.buffer_size_arg_id   = translated_msl.buffer_size_arg_id;
+				artifact.buffer_size_count    = translated_msl.buffer_size_count;
+				ShaderDiag::RegisterCompiledComputeArtifact(std::move(artifact));
+			}
+			bucket.push_back({.fallback_spirv = {}, .handle = prog});
+			return prog;
+		}
+#endif
+		static_cast<void>(stage_name);
+		static_cast<void>(compiled);
+		static_cast<void>(function_code);
+		static_cast<void>(primary_code);
+		const auto module = CompileSPV(spirv, graphics.device);
+		EXIT_IF(module == nullptr);
+		ShaderProgram prog {.id = ++next_shader_id, .module = module};
+		bucket.push_back({.fallback_spirv = std::move(spirv), .handle = prog});
+		return prog;
+	}
+
 	Permutation CompilePermutation(const char*                                  stage_name,
 	                               const ShaderRecompiler::CompileOptions&      options,
 	                               ShaderRecompiler::TranslateResult            translated,
@@ -707,57 +809,15 @@ struct PipelineCache::ProgramCache {
 		}
 		DumpShaderSpirv(stage_name, options.shader_hash, result.spirv);
 
-#if defined(__APPLE__)
-		if (graphics.use_metal) {
-			auto data           = std::make_shared<MetalShaderVariants>();
-			data->spirv         = std::move(result.spirv);
-			data->msl_cache_dir = msl_cache_dir;
-			ShaderProgram prog {.id = ++next_shader_id, .module = nullptr, .metal_data = data};
-			data->flat_alias_locations_mask = CollectMetalFlatAliasLocationMask(data->spirv);
-			if (ShaderDiag::ComputeCaptureEnabled() && options.stage == ShaderType::Compute) {
-				const auto& translated_msl = GetOrTranslateMetalShader(prog, false, false);
-				ShaderDiag::CompiledShaderCaptureArtifact artifact;
-				artifact.shader_id                 = prog.id;
-				artifact.shader_hash               = options.shader_hash;
-				artifact.wave_size                 = result.program.wave_size;
-				artifact.host_subgroup_size        = options.input_info.compute != nullptr
-				                                         ? options.input_info.compute->host_subgroup_size
-				                                         : 32u;
-				artifact.lds_size_dwords           = options.input_info.compute != nullptr
-				                                         ? options.input_info.compute->lds_size_dwords
-				                                         : 0u;
-				artifact.scratch_size_dwords       = result.program.scratch_dwords;
-				artifact.user_data_base            = result.program.user_data_base;
-				artifact.emulate_int64_atomics     = options.emulate_int64_atomics;
-				artifact.scalar_graphics_subgroups = options.scalar_graphics_subgroups;
-				artifact.code.reserve(primary_code.size() + function_code.size());
-				artifact.code.insert(artifact.code.end(), primary_code.begin(), primary_code.end());
-				artifact.code.insert(artifact.code.end(), function_code.begin(), function_code.end());
-				artifact.back_code.assign(options.back_code.begin(), options.back_code.end());
-				artifact.spirv                = data->spirv;
-				artifact.msl_source           = translated_msl.msl_source;
-				artifact.msl_entry_point      = translated_msl.entry_point;
-				artifact.argument_buffer_slot = translated_msl.argument_buffer_slot;
-				artifact.push_constant_slot   = translated_msl.push_constant_slot;
-				artifact.buffer_size_arg_id   = translated_msl.buffer_size_arg_id;
-				artifact.buffer_size_count    = translated_msl.buffer_size_count;
-				ShaderDiag::RegisterCompiledComputeArtifact(std::move(artifact));
-			}
-			return {
-			    .function_code  = {function_code.begin(), function_code.end()},
-			    .specialization = std::move(specialization),
-			    .program        = std::move(result.program).TakeCompiledInfo(),
-			    .handle         = std::move(prog),
-			};
-		}
-#endif
-		const auto module = CompileSPV(result.spirv, graphics.device);
-		EXIT_IF(module == nullptr);
+		auto compiled = std::move(result.program).TakeCompiledInfo();
+		auto handle   = FindOrCreateShaderProgram(stage_name, options, compiled,
+		                                          std::move(result.spirv), function_code,
+		                                          primary_code);
 		return {
 		    .function_code  = {function_code.begin(), function_code.end()},
 		    .specialization = std::move(specialization),
-		    .program        = std::move(result.program).TakeCompiledInfo(),
-		    .handle         = {.id = ++next_shader_id, .module = module},
+		    .program        = std::move(compiled),
+		    .handle         = std::move(handle),
 		};
 	}
 
@@ -916,19 +976,21 @@ struct PipelineCache::ProgramCache {
 #if defined(__APPLE__)
 		if (graphics.use_metal) {
 			programs.clear();
+			spirv_programs.clear();
 			return;
 		}
 #endif
-		for (const auto& [key, entry]: programs) {
+		for (const auto& [key, entries]: spirv_programs) {
 			(void)key;
-			for (const auto& permutation: entry.permutations) {
-				graphics.device.destroyShaderModule(permutation.handle.module, nullptr);
+			for (const auto& entry: entries) {
+				graphics.device.destroyShaderModule(entry.handle.module, nullptr);
 			}
 		}
 	}
 
-	std::unordered_map<ProgramKey, SourceEntry, ProgramKeyHash> programs;
-	ProgramKey                                                  lookup_key;
+	std::unordered_map<ProgramKey, SourceEntry, ProgramKeyHash>                          programs;
+	std::unordered_map<SpirvProgramKey, std::vector<CachedSpirvProgram>, SpirvProgramKeyHash> spirv_programs;
+	ProgramKey                                                                           lookup_key;
 	GraphicContext&                                             graphics;
 #if defined(__APPLE__)
 	std::filesystem::path                                       msl_cache_dir;

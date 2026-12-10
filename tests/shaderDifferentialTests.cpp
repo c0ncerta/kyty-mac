@@ -104,7 +104,17 @@ inline void EmitDs(std::vector<uint32_t>& code, uint32_t op, uint32_t vdst, uint
 	code.push_back(w1);
 }
 
-void EmitVop1Sdwa(std::vector<uint32_t>& code, uint32_t op, uint32_t vdst, uint32_t src0_raw,
+inline void EmitSmem(std::vector<uint32_t>& code, uint32_t opcode, uint32_t dst,
+                     uint32_t sbase_sgpr_pair, uint32_t soffset = 125u, int32_t offset = 0) {
+	const uint32_t w0 = (0x3du << 26u) | ((opcode & 0xffu) << 18u) | ((dst & 0x7fu) << 6u) |
+	                    ((sbase_sgpr_pair / 2u) & 0x3fu);
+	const uint32_t w1 = ((soffset & 0x7fu) << 25u) |
+	                    (static_cast<uint32_t>(offset) & 0x1fffffu);
+	code.push_back(w0);
+	code.push_back(w1);
+}
+
+inline void EmitVop1Sdwa(std::vector<uint32_t>& code, uint32_t op, uint32_t vdst, uint32_t src0_raw,
                   uint32_t dst_sel, uint32_t dst_u, uint32_t src0_sel, bool src0_sext,
                   uint32_t s0 = 0) {
 	code.push_back(0x7e000000u | ((vdst & 0xffu) << 17u) | ((op & 0xffu) << 9u) | 0xf9u);
@@ -1700,6 +1710,263 @@ bool TestVopcF16And16BitSdwaCompares(MetalBackend& backend) {
 	return RunDifferentialSynthetic(backend, "Synthetic_VOPC_F16_U16_SDWA", cap, opts, mtl_inputs);
 }
 
+bool TestIndirectDirectorySlotSpirvAndMetalStability(MetalBackend& backend) {
+	// Proves that two bounded indirect descriptor tables (table0, table1) emit bit-identical
+	// SPIR-V regardless of how many entries table0 populates (within the same quantized bucket),
+	// and that executing the cached SPIR-V on Metal with the updated flattened_srt directory
+	// writes to table0[t0_key] and table1[t1_key] accurately, matching the RDNA2 interpreter.
+	// user_data:
+	//   s[0:3]  = table0 descriptor array V# (Stride=16, NumRecords=N0)
+	//   s[4:7]  = table1 descriptor array V# (Stride=16, NumRecords=4)
+	//   s[8:11] = keys buffer V# (2 dwords: t0_key_index, t1_key_index)
+	std::vector<uint32_t> code;
+	code.push_back(Enc::Vop2(0x1au, 10, Enc::InlineInt(2), 0));                     // V_LSHLREV_B32 v10, 2, v0
+	Enc::EmitMubuf(code, 0x0cu, 1, 10, 8, Enc::InlineInt(0), 0u, false, true);      // BUFFER_LOAD_DWORD v1, v10, s[8:11], 0 offen
+	Enc::EmitMubuf(code, 0x0cu, 2, 10, 8, Enc::InlineInt(0), 4u, false, true);      // BUFFER_LOAD_DWORD v2, v10, s[8:11], 4 offen
+	code.push_back(Enc::Sopp(0x0cu, 0));                                            // S_WAITCNT 0
+	code.push_back(Enc::Vop1(0x02u, 20, Enc::Vgpr(1)));                             // V_READFIRSTLANE_B32 s20, v1
+	code.push_back(Enc::Vop1(0x02u, 21, Enc::Vgpr(2)));                             // V_READFIRSTLANE_B32 s21, v2
+	code.push_back(Enc::Sop2(0x1eu, 20, 20, Enc::InlineInt(4)));                    // S_LSHL_B32 s20, s20, 4
+	code.push_back(Enc::Sop2(0x1eu, 21, 21, Enc::InlineInt(4)));                    // S_LSHL_B32 s21, s21, 4
+	Enc::EmitSmem(code, 0x0au, 24, 0, 20, 0);                                       // S_BUFFER_LOAD_DWORDX4 s[24:27], s[0:3], s20
+	Enc::EmitSmem(code, 0x0au, 28, 4, 21, 0);                                       // S_BUFFER_LOAD_DWORDX4 s[28:31], s[4:7], s21
+	code.push_back(Enc::Sopp(0x0cu, 0));                                            // S_WAITCNT 0
+	code.push_back(Enc::Vop2(0x25u, 3, 20, 0));                                     // V_ADD_NC_U32 v3, s20, v0
+	code.push_back(Enc::Vop2(0x25u, 4, 21, 0));                                     // V_ADD_NC_U32 v4, s21, v0
+	Enc::EmitMubuf(code, 0x1cu, 3, 0, 24, Enc::InlineInt(0), 0u, true, false);      // BUFFER_STORE_DWORD v3, v0, s[24:27], 0 idxen
+	Enc::EmitMubuf(code, 0x1cu, 4, 0, 28, Enc::InlineInt(0), 0u, true, false);      // BUFFER_STORE_DWORD v4, v0, s[28:31], 0 idxen
+	code.push_back(Enc::Sopp(0x01u, 0));                                            // S_ENDPGM
+
+	constexpr uint64_t t0_addr    = 0x0000100000080000ull;
+	constexpr uint64_t t1_addr    = 0x0000100000090000ull;
+	constexpr uint64_t key_addr   = 0x00001000000b0000ull;
+	constexpr uint64_t data0_base = 0x0000100000100000ull;
+	constexpr uint64_t data1_base = 0x0000100000200000ull;
+	constexpr uint32_t n_bytes    = 64u * 4u;
+
+	const auto make_indexed_buf_vsharp = [](uint64_t base48, uint32_t records, uint32_t stride) {
+		return Enc::MakeRawBufferVSharp(base48, records, stride);
+	};
+
+	const auto prepare_config = [&](uint32_t t0_count, uint32_t t0_key, uint32_t t1_key,
+	                                GuestMemoryView& mem, std::vector<uint32_t>& ud_store,
+	                                CompileOptions& opts, IR::ResourceSnapshot& snapshot,
+	                                IR::ResourceSpecialization& spec,
+	                                std::vector<std::vector<uint8_t>>& backing_storage,
+	                                std::vector<ReplayBufferInput>& mtl_inputs,
+	                                std::vector<uint32_t>& out_spirv,
+	                                std::vector<uint32_t>& out_push_dwords,
+	                                std::vector<uint32_t>& out_shader_data) -> bool {
+		mem = GuestMemoryView {};
+		backing_storage.clear();
+		const auto t0_vs  = make_indexed_buf_vsharp(t0_addr, t0_count, 16u);
+		const auto t1_vs  = make_indexed_buf_vsharp(t1_addr, 4u, 16u);
+		const auto key_vs = make_indexed_buf_vsharp(key_addr, n_bytes + 4u, 0u);
+
+		std::vector<uint8_t> t0_bytes(t0_count * 16u, 0u);
+		std::vector<uint8_t> t1_bytes(4u * 16u, 0u);
+		std::vector<uint8_t> key_bytes(n_bytes + 4u, 0u);
+		{
+			std::memcpy(key_bytes.data() + 0, &t0_key, 4u);
+			std::memcpy(key_bytes.data() + 4, &t1_key, 4u);
+		}
+		for (uint32_t u = 0; u < 4u; ++u) {
+			const uint64_t       da = data0_base + u * 0x1000ull;
+			std::vector<uint8_t> d(n_bytes, 0u);
+			mem.MapRange(da, d);
+		}
+		for (uint32_t i = 0; i < t0_count; ++i) {
+			const uint64_t da = data0_base + (i % 4u) * 0x1000ull;
+			const auto     vs = make_indexed_buf_vsharp(da, 64u, 4u);
+			std::memcpy(t0_bytes.data() + i * 16u, vs.data(), 16u);
+		}
+		for (uint32_t i = 0; i < 4u; ++i) {
+			const uint64_t da = data1_base + i * 0x1000ull;
+			const auto     vs = make_indexed_buf_vsharp(da, 64u, 4u);
+			std::memcpy(t1_bytes.data() + i * 16u, vs.data(), 16u);
+			std::vector<uint8_t> d(n_bytes, 0u);
+			mem.MapRange(da, d);
+		}
+		mem.MapRange(t0_addr, t0_bytes);
+		mem.MapRange(t1_addr, t1_bytes);
+		mem.MapRange(key_addr, key_bytes);
+
+		ShaderComputeInputInfo cs {};
+		cs.wave_size = 64u; cs.host_subgroup_size = 32u; cs.threads_num[0] = 64u;
+		cs.threads_num[1] = 1u; cs.threads_num[2] = 1u; cs.workgroup_register = 16;
+		cs.thread_ids_num = 1; cs.group_id[0] = true;
+
+		ud_store = {t0_vs[0], t0_vs[1], t0_vs[2], t0_vs[3],
+		            t1_vs[0], t1_vs[1], t1_vs[2], t1_vs[3],
+		            key_vs[0], key_vs[1], key_vs[2], key_vs[3]};
+		opts = CompileOptions {};
+		opts.stage = ShaderType::Compute; opts.wave_size = 64u;
+		opts.user_data = ud_store; opts.input_info.compute = &cs;
+
+		auto translated = TranslateProgram(code, opts);
+		auto plan       = IR::ExtractResourcePlan(translated.program);
+		if (plan.indirect_directory_count != 2u) {
+			std::fprintf(stderr,
+			             "[FAIL] Synthetic_IndirectDirectorySlot: expected indirect_directory_count=2, got %u\n",
+			             plan.indirect_directory_count);
+			return false;
+		}
+		struct ReaderCtx {
+			const GuestMemoryView* mem = nullptr;
+		} reader_ctx {&mem};
+		const auto read_mem = [](void* userdata, uint64_t address, std::span<uint32_t> values) -> bool {
+			const auto* ctx = static_cast<const ReaderCtx*>(userdata);
+			std::string dummy;
+			return ctx->mem->ReadBytes(address, values.data(), values.size_bytes(), &dummy);
+		};
+		const IR::SrtRuntime runtime {
+		    .user_data = opts.user_data, .shader_base = 0x0000000100000000ull,
+		    .read_memory = read_mem, .userdata = &reader_ctx, .read_specialization_memory = read_mem};
+		snapshot = IR::ResourceSnapshot {};
+		spec     = IR::ResourceSpecialization {};
+		if (!IR::MaterializeResources(plan, runtime, snapshot, spec)) {
+			return false;
+		}
+		auto compiled = CompileProgram(std::move(translated), opts, spec, 0u);
+		out_spirv     = compiled.spirv;
+
+		const auto& bindings = compiled.program.bindings;
+		out_shader_data.assign(bindings.ShaderDataDwords(), 0u);
+		for (size_t i = 0; i < compiled.program.info.user_data_registers.size(); ++i) {
+			const uint32_t reg = compiled.program.info.user_data_registers[i];
+			const uint32_t idx = reg - compiled.program.user_data_base;
+			if (idx < snapshot.user_data.size() && i < out_shader_data.size()) {
+				out_shader_data[i] = snapshot.user_data[idx];
+			}
+		}
+		out_push_dwords.assign(IR::PushData::DwordCount, 0u);
+		if (bindings.UsesPushData()) {
+			for (size_t i = 0; i < out_shader_data.size() &&
+			                   bindings.push_data_start_dword + i < out_push_dwords.size();
+			     ++i) {
+				out_push_dwords[bindings.push_data_start_dword + i] = out_shader_data[i];
+			}
+		}
+
+		mtl_inputs.clear();
+		backing_storage.reserve(compiled.program.info.buffers.size());
+		for (uint32_t idx = 0; idx < compiled.program.info.buffers.size(); ++idx) {
+			const auto& binfo = compiled.program.info.buffers[idx];
+			if (!binfo.live || binfo.descriptor_index == UINT32_MAX || idx >= snapshot.buffers.size()) {
+				continue;
+			}
+			const auto& d = snapshot.buffers[idx].dwords;
+			ShaderBufferResource sbr {};
+			std::copy_n(d.begin(), 4u, sbr.fields);
+			const uint64_t addr = sbr.Base48();
+			const uint64_t sz   = sbr.GetSize();
+			std::vector<uint8_t> bytes(static_cast<size_t>(sz), 0u);
+			std::string          dummy;
+			(void)mem.ReadBytes(addr, bytes.data(), bytes.size(), &dummy);
+			backing_storage.push_back(std::move(bytes));
+			mtl_inputs.push_back({binfo.descriptor_index, addr, 0u,
+			                      static_cast<uint32_t>(backing_storage.back().size()),
+			                      binfo.written, backing_storage.back()});
+		}
+		return true;
+	};
+
+	GuestMemoryView            mem1, mem2;
+	std::vector<uint32_t>      ud1, ud2;
+	CompileOptions             opts1 {}, opts2 {};
+	IR::ResourceSnapshot       snap1, snap2;
+	IR::ResourceSpecialization spec1, spec2;
+	std::vector<std::vector<uint8_t>> store1, store2;
+	std::vector<ReplayBufferInput>    in1, in2;
+	std::vector<uint32_t>             spv1, spv2, push1, push2, sdata1, sdata2;
+
+	// Grow table0's entry count (16 -> 128) pointing to the same 4 unique candidate descriptors;
+	// this shifts table1's indirect_mapping_offset by +112 dwords while keeping identical bindings.
+	if (!prepare_config(16u, 11u, 3u, mem1, ud1, opts1, snap1, spec1, store1, in1, spv1, push1, sdata1) ||
+	    !prepare_config(128u, 114u, 2u, mem2, ud2, opts2, snap2, spec2, store2, in2, spv2, push2, sdata2)) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: prepare_config failed\n");
+		return false;
+	}
+	if (spec1 != spec2) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: spec1 != spec2 after table0 resize\n");
+		return false;
+	}
+	// info.buffers: [0]=key_buf (direct), [1]=table0 (slot 0), [2]=table1 (slot 1)
+	if (spec2.buffers.size() <= 2u || spec1.buffers.size() <= 2u ||
+	    spec2.buffers[2].indirect_mapping_offset <= spec1.buffers[2].indirect_mapping_offset + 100u) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: table1 mapping offset did not shift (%u vs %u)\n",
+		             spec1.buffers.size() > 2 ? spec1.buffers[2].indirect_mapping_offset : 0u,
+		             spec2.buffers.size() > 2 ? spec2.buffers[2].indirect_mapping_offset : 0u);
+		return false;
+	}
+	if (spv1 != spv2) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: SPIR-V changed when table0 resized!\n");
+		return false;
+	}
+
+	// Execute spv1 with snapshot2's shifted flattened_srt and tables against RDNA2 interpreter on mem2!
+	CapturedComputeDispatch cap2 {};
+	cap2.wave_size = 64u; cap2.host_subgroup_size = 32u;
+	cap2.group_count[0] = 1u; cap2.local_size[0] = 64u;
+	cap2.code = code;
+	cap2.user_data = ud2;
+	const auto interp = Rdna2ComputeInterpreter::Run(cap2, mem2);
+	if (!interp.ok) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: RDNA2 interp failed: %s\n",
+		             interp.error.c_str());
+		return false;
+	}
+
+	const uint32_t group_count[3] {1u, 1u, 1u};
+	const auto     mtl_res = ExecuteSpirvOnMetal(backend, spv1, group_count, 0u, in2,
+	                                             snap2.flattened_srt, push2, sdata2, {}, {},
+	                                             {}, /*safe_math=*/true);
+	if (!mtl_res.ok) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: Metal failed: %s\n",
+		             mtl_res.error.c_str());
+		return false;
+	}
+
+	const std::pair<const char*, uint64_t> targets[] {
+	    {"table0[114]->data0[2]", data0_base + (114ull % 4ull) * 0x1000ull},
+	    {"table1[2]",             data1_base + 2ull * 0x1000ull},
+	};
+	for (const auto& [label, target_addr] : targets) {
+		std::vector<uint8_t> rdna_out;
+		std::string          rerr;
+		if (!mem2.ExtractRange(target_addr, n_bytes, rdna_out, &rerr)) {
+			std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot (%s): ExtractRange failed: %s\n",
+			             label, rerr.c_str());
+			return false;
+		}
+		uint32_t target_desc_idx = UINT32_MAX;
+		for (const auto& b : in2) {
+			if (b.guest_address == target_addr) {
+				target_desc_idx = b.descriptor_index;
+				break;
+			}
+		}
+		auto it = mtl_res.post_buffers.find(target_desc_idx);
+		if (it == mtl_res.post_buffers.end() || it->second.size() < n_bytes) {
+			std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot (%s): missing Metal out buffer %u\n",
+			             label, target_desc_idx);
+			return false;
+		}
+		const auto diff = ClassifyBufferDiff(rdna_out, std::span<const uint8_t>(it->second).first(n_bytes));
+		if (diff.kind != BufferDiffKind::ExactMatch) {
+			std::fprintf(stderr,
+			             "[FAIL] Synthetic_IndirectDirectorySlot (%s): RDNA2 vs Metal mismatch off=0x%zx "
+			             "rdna=0x%08x mtl=0x%08x desc=%u srt_sz=%zu\n",
+			             label, diff.first_byte_offset, diff.first_exp_dw, diff.first_act_dw,
+			             target_desc_idx, snap2.flattened_srt.size());
+			return false;
+		}
+	}
+	std::printf("[PASS] %-46s (bit-identical SPIR-V across table shift, RDNA2 == Metal)\n",
+	            "Synthetic_IndirectDirectorySlot_Shift");
+	return true;
+}
+
 // -----------------------------------------------------------------------------
 // Offline Capture Differential Harness (Levels 0, 1, 2, 3)
 // -----------------------------------------------------------------------------
@@ -2433,6 +2700,7 @@ int main(int argc, char** argv) {
 	ok &= TestSdwaSourceAndDestinationModifiers(*backend);
 	ok &= TestSafeMathReciprocalAndQNaNSign(*backend);
 	ok &= TestVopcF16And16BitSdwaCompares(*backend);
+	ok &= TestIndirectDirectorySlotSpirvAndMetalStability(*backend);
 
 	if (!ok) {
 		std::fprintf(stderr, "shader_differential_tests FAILED\n");

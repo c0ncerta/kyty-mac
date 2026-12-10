@@ -121,6 +121,8 @@ struct ExportInfo {
 	bool operator==(const ExportInfo& other) const = default;
 };
 
+inline constexpr uint32_t NoIndirectDirectorySlot = UINT32_MAX;
+
 struct BufferResource {
 	static constexpr uint32_t NoImageAlias = UINT32_MAX;
 	static constexpr uint32_t NoIndirectBuffer = UINT32_MAX;
@@ -141,6 +143,7 @@ struct BufferResource {
 	bool                   live               = false;
 	uint32_t               indirect_root              = NoIndirectBuffer;
 	uint32_t               indirect_mapping_offset    = 0;
+	uint32_t               indirect_directory_slot    = NoIndirectDirectorySlot;
 	uint32_t               indirect_search_iterations = 0;
 	std::vector<uint32_t>  indirect_resources;
 
@@ -174,6 +177,7 @@ struct ImageResource {
 	bool                          r128              = false;
 	uint32_t                      indirect_root     = NoIndirectImage;
 	uint32_t                      indirect_mapping_offset   = 0;
+	uint32_t                      indirect_directory_slot   = NoIndirectDirectorySlot;
 	uint32_t                      indirect_search_iterations = 0;
 	bool                          indirect_packed_bindings = false;
 	std::vector<uint32_t>         indirect_resources;
@@ -201,6 +205,7 @@ struct SamplerResource {
 	uint32_t snapshot_index        = 0;
 	uint32_t indirect_root = NoIndirectSampler;
 	uint32_t indirect_mapping_offset = 0;
+	uint32_t indirect_directory_slot = NoIndirectDirectorySlot;
 	uint32_t indirect_search_iterations = 0;
 	std::vector<uint32_t> indirect_resources;
 	bool     force_point_filtering = false;
@@ -685,6 +690,7 @@ struct ResourcePlan {
 	std::vector<ResourceBlock>          control_flow;
 	std::unordered_map<const Inst*, std::vector<uint32_t>> control_phi_predecessors;
 	std::vector<SrtRead>                srt_reads;
+	uint32_t                            indirect_directory_count = 0;
 	bool                                requires_specialization_memory = false;
 	std::vector<std::pair<uint64_t, uint64_t>> source_reads;
 	bool                                capture_specialization_reads = false;
@@ -701,6 +707,7 @@ struct ResourcePlan {
 	mutable std::vector<uint8_t>            reachable_blocks;
 	mutable std::vector<uint32_t>           pending_blocks;
 	mutable std::vector<uint32_t>           material_keys;
+	mutable std::vector<uint32_t>           intern_buckets;
 	mutable std::vector<SelectorKeys>       selector_keys;
 };
 

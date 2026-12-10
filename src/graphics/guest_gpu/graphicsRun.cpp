@@ -167,7 +167,7 @@ void ScanComputeDispatches(ComputeScanState& state,
 		return;
 	}
 	std::vector<Pm4Execution::BufferCursor> stack(initial_stack.begin(), initial_stack.end());
-	constexpr size_t                        MaxPackets    = 16384u;
+	constexpr size_t                        MaxPackets    = 65536u;
 	constexpr size_t                        MaxStackDepth = 8u;
 	size_t                                  packets       = 0;
 
@@ -198,7 +198,7 @@ void ScanComputeDispatches(ComputeScanState& state,
 		AppendUniqueScannedCompute(out, cs_info, input_info);
 	};
 
-	while (!stack.empty() && packets < MaxPackets && out.size() < 64u) {
+	while (!stack.empty() && packets < MaxPackets && out.size() < 512u) {
 		auto& cursor = stack.back();
 		if (cursor.offset_dw >= cursor.commands.size()) {
 			stack.pop_back();
