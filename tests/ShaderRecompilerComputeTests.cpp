@@ -450,7 +450,7 @@ struct RenderExecutorTestAccess {
     executor.PrepareGraphicsBindings(stages, colors);
   }
 
-  static PipelineCache::Pipeline
+  static std::unique_ptr<PipelineCache::Pipeline>
   CreateDescriptorPipeline(RenderExecutor &executor,
                            std::span<PreparedBindings *const> stages) {
     std::vector<vk::DescriptorSetLayoutBinding> layout_bindings;
@@ -478,16 +478,16 @@ struct RenderExecutorTestAccess {
     descriptor_info.bindingCount =
         static_cast<uint32_t>(layout_bindings.size());
     descriptor_info.pBindings = layout_bindings.data();
-    PipelineCache::Pipeline pipeline{};
+    auto pipeline = std::make_unique<PipelineCache::Pipeline>();
     auto &device = executor.m_context.GetGraphics().device;
     EXIT_IF(device.createDescriptorSetLayout(&descriptor_info, nullptr,
-                                             &pipeline.descriptor_set_layout) !=
+                                             &pipeline->descriptor_set_layout) !=
             vk::Result::eSuccess);
 
     vk::PipelineLayoutCreateInfo pipeline_info{};
     pipeline_info.sType = vk::StructureType::ePipelineLayoutCreateInfo;
     pipeline_info.setLayoutCount = 1;
-    pipeline_info.pSetLayouts = &pipeline.descriptor_set_layout;
+    pipeline_info.pSetLayouts = &pipeline->descriptor_set_layout;
     const vk::PushConstantRange push_range {
         compute ? vk::ShaderStageFlags {vk::ShaderStageFlagBits::eCompute}
                 : vk::ShaderStageFlags {vk::ShaderStageFlagBits::eVertex |
@@ -496,13 +496,13 @@ struct RenderExecutorTestAccess {
     pipeline_info.pushConstantRangeCount = 1;
     pipeline_info.pPushConstantRanges = &push_range;
     EXIT_IF(device.createPipelineLayout(&pipeline_info, nullptr,
-                                        &pipeline.pipeline_layout) !=
+                                        &pipeline->pipeline_layout) !=
             vk::Result::eSuccess);
-    pipeline.uses_push_descriptors = true;
+    pipeline->uses_push_descriptors = true;
     return pipeline;
   }
 
-  static PipelineCache::Pipeline CommitBindings(RenderExecutor &executor,
+  static std::unique_ptr<PipelineCache::Pipeline> CommitBindings(RenderExecutor &executor,
                                                 CommandBuffer &buffer,
                                                 PreparedBindings &bindings) {
     std::array<PreparedBindings *, 1> stages{&bindings};
@@ -510,17 +510,17 @@ struct RenderExecutorTestAccess {
     const auto bind_point = bindings.runtime->program->stage == ShaderType::Compute
                                 ? vk::PipelineBindPoint::eCompute
                                 : vk::PipelineBindPoint::eGraphics;
-    executor.CommitBindings(buffer, bind_point, pipeline, stages);
+    executor.CommitBindings(buffer, bind_point, *pipeline, stages);
     return pipeline;
   }
 
-  static PipelineCache::Pipeline CommitBindings(RenderExecutor &executor,
+  static std::unique_ptr<PipelineCache::Pipeline> CommitBindings(RenderExecutor &executor,
                                                 CommandBuffer &buffer,
                                                 PreparedBindings &vertex,
                                                 PreparedBindings &pixel) {
     std::array<PreparedBindings *, 2> stages{&vertex, &pixel};
     auto pipeline = CreateDescriptorPipeline(executor, stages);
-    executor.CommitBindings(buffer, vk::PipelineBindPoint::eGraphics, pipeline,
+    executor.CommitBindings(buffer, vk::PipelineBindPoint::eGraphics, *pipeline,
                             stages);
     return pipeline;
   }
@@ -535,11 +535,11 @@ struct RenderExecutorTestAccess {
 
   static void DestroyDescriptorPipelines(
       RenderExecutor &executor,
-      std::span<const PipelineCache::Pipeline> pipelines) {
+      std::span<const std::unique_ptr<PipelineCache::Pipeline>> pipelines) {
     auto &device = executor.m_context.GetGraphics().device;
     for (const auto &pipeline : pipelines) {
-      device.destroyPipelineLayout(pipeline.pipeline_layout, nullptr);
-      device.destroyDescriptorSetLayout(pipeline.descriptor_set_layout,
+      device.destroyPipelineLayout(pipeline->pipeline_layout, nullptr);
+      device.destroyDescriptorSetLayout(pipeline->descriptor_set_layout,
                                         nullptr);
     }
   }
@@ -13242,7 +13242,7 @@ public:
       auto &texture_cache = resources.GetTextureCache();
       auto &executor = context.GetRenderExecutor();
       resources.MapMemory(base, allocation_size);
-      std::vector<PipelineCache::Pipeline> descriptor_pipelines;
+      std::vector<std::unique_ptr<PipelineCache::Pipeline>> descriptor_pipelines;
 
       // The virtual-texture atlas is written as raw BC3 blocks, then sampled as BC3.
       constexpr uint64_t block_alias_address = base + 0xf0000;
