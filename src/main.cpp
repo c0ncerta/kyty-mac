@@ -10,6 +10,7 @@
 #include <magic_enum.hpp>
 #include "common/platform/sysDbg.h"
 #include "common/stringUtils.h"
+#include "common/systemInfo.h"
 #include "common/threads.h"
 #if defined(__APPLE__)
 #include "graphics/presentation/window.h"
@@ -51,8 +52,9 @@ static std::string GetBuildString() {
 	    Debug::GetCompiler() + "-" + Debug::GetLinker();
 
 	std::string str =
-	    fmt::format("{}, {}, ver = {}, git = {}, date = {}", type.c_str(), compiler.c_str(),
-	                KYTY_VERSION, KYTY_GIT_VERSION, date.ToString().c_str());
+	    fmt::format("{}, {}, ver = {}, git = {}, date = {}, host = {}", type.c_str(), compiler.c_str(),
+	                KYTY_VERSION, KYTY_GIT_VERSION, date.ToString().c_str(),
+	                DescribeHostExecutionMode(GetHostExecutionMode()));
 
 	return str;
 }

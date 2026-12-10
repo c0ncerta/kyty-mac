@@ -120,7 +120,7 @@ LogViewerDialog::LogViewerDialog(QWidget* parent): QDialog(parent) {
 		QMessageBox::information(
 		    this, tr("Share Log"),
 		    tr("Log copied to clipboard.\n\nPlease paste it into a GitHub issue at:\n"
-		       "https://github.com/Coder787-source/KytyPlus/issues\n\n"
+		       "https://github.com/c0ncerta/KytyPlus/issues\n\n"
 		       "Include the game title and what you observed (boot, menu, in-game, crash)."));
 	});
 
