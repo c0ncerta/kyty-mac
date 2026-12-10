@@ -1,29 +1,48 @@
 name: Compatibility report
-description: How far a game gets (boot / menu / ingame) on KytyPlus.
+description: Record reproducible PS5 title behavior on a specific source build.
 title: "[Compat]: "
 labels: ["compatibility"]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Report how far a **legally obtained** title gets. No dumps, firmware, or piracy links.
-
   - type: input
     id: version
     attributes:
-      label: KytyPlus version
-      placeholder: v1.0
+      label: Source commit or exact build identifier
     validations:
       required: true
-
   - type: input
     id: game
     attributes:
       label: Game (title + Title ID if known)
-      placeholder: Game Name [PPSAxxxxx]
+      placeholder: Title [PPSAxxxxx], game version
     validations:
       required: true
-
+  - type: input
+    id: host
+    attributes:
+      label: Host, OS version, Apple GPU or driver, and memory
+    validations:
+      required: true
+  - type: dropdown
+    id: architecture
+    attributes:
+      label: Process architecture
+      options:
+        - x86-64 under Rosetta
+        - x86-64 native
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Graphics backend
+      options:
+        - Metal
+        - Vulkan / MoltenVK
+        - shadPS4 delegation (PS4, not PS5)
+        - Other / unknown
+    validations:
+      required: true
   - type: dropdown
     id: status
     attributes:
@@ -38,61 +57,22 @@ body:
         - Other
     validations:
       required: true
-
   - type: textarea
     id: notes
     attributes:
-      label: Notes
-      description: Graphics/audio/input issues, performance, comparison to stock KytyPS5 if known.
+      label: Reproduction and observations
+      description: Include build profile, settings, duration, test steps, reachable game state and limitations. Performance claims must include test method.
     validations:
       required: true
-
-  - type: input
-    id: os
-    attributes:
-      label: OS
-      placeholder: Windows 11
-    validations:
-      required: true
-
-  - type: input
-    id: cpu
-    attributes:
-      label: CPU
-      placeholder: Ryzen 7 7840HS
-    validations:
-      required: true
-
-  - type: input
-    id: gpu
-    attributes:
-      label: GPU + driver
-      placeholder: RTX 4070, Game Ready 56x.xx
-    validations:
-      required: true
-
-  - type: input
-    id: ram
-    attributes:
-      label: RAM
-      placeholder: 32 GB
-    validations:
-      required: true
-
   - type: textarea
     id: logs
     attributes:
-      label: Log / error excerpt (optional but preferred)
+      label: Sanitized log or error excerpt
       render: text
-    validations:
-      required: false
-
   - type: checkboxes
     id: checklist
     attributes:
-      label: Checklist
+      label: Submission requirements
       options:
-        - label: I own this dump legally and will not upload it here.
-          required: true
-        - label: I am not asking for dumps or firmware.
+        - label: I will not upload game data, firmware, memory captures, extracted shaders or other proprietary material.
           required: true

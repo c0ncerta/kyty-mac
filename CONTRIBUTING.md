@@ -1,73 +1,36 @@
-# Contributing to KytyPlus
+# Contributing
 
-Thanks for taking an interest. KytyPlus is **experimental** — useful contributions are crash fixes, HLE/GPU improvements, docs, and tooling. “Make GTA playable” PRs without a real path are not useful.
+Prioritize correctness, regression prevention and functional progress over cosmetic changes.
 
-## Ground rules
+## Before opening a change
 
-- **Legal dumps only.** Do not request, attach, or link game dumps, Sony firmware, or `sce_module` SPRXs.
-- **No piracy support** in issues, PRs, or Discussions.
-- Prefer **logs + title ID + GPU/driver + KytyPlus version** over vague “game broken” reports.
-- Use the [issue templates](https://github.com/Coder787-source/KytyPlus/issues/new/choose) when filing bugs, compat reports, or features.
+- Build the current branch using [development instructions](docs/DEVELOPMENT.md).
+- Record the exact commit, build profile, host architecture, process architecture and graphics backend.
+- Reduce a failure to an independently authored synthetic fixture whenever possible.
+- Preserve existing behavior unless a correctness regression is demonstrated. Explain risks and tradeoffs for changed synchronization, resource lifetime or guest semantics.
 
-## How to help without coding
+## Scope and review
 
-1. Test an official [Release](https://github.com/Coder787-source/KytyPlus/releases) on hardware you own.
-2. File a **Bug** or **Compatibility** issue with a log excerpt (last error / EXIT block).
-3. Say whether stock KytyPS5 behaved differently, if you know.
-4. Compatibility reports get folded into [COMPATIBILITY.md](COMPATIBILITY.md) — check
-   there first so you're not duplicating an existing report, and update it if you're a maintainer
-   reviewing a new one.
+Keep each pull request focused. Separate diagnostics, semantic fixes and structural changes. Avoid unrelated formatting or renaming, especially externally visible CLI options, configuration keys and caches. A title-specific workaround belongs in an explicit isolate with applicability conditions and a removal criterion.
 
-## Development setup (Windows)
+Use existing C++20 conventions; follow neighboring code and the repository's configured checks. Keep Objective-C++ Metal implementation details behind platform-facing interfaces. Do not make common code depend on Metal headers unnecessarily.
 
-See the README for full details. Short version:
+## Regression and compatibility
 
-1. Install VS 2022 Build Tools (C++), CMake, Ninja, Qt 6 (MSVC 2022 64-bit), Vulkan SDK.
-2. Configure and build:
+Include exact test commands and outcomes. A build result, synthetic GPU result, game startup and gameplay are distinct levels of evidence.
 
-```bat
-cmake -S src -B _Build/windows -G Ninja ^
-  -DCMAKE_BUILD_TYPE=Release ^
-  -DCMAKE_PREFIX_PATH="C:/Qt/6.x.x/msvc2022_64"
+For graphics work, use [shader diagnostics](docs/SHADER_DIAGNOSTICS.md), compare independent references where applicable, and report unsupported interpreter operations separately from numeric and structural mismatches. Do not simply silence an error to make a test pass.
 
-cmake --build _Build/windows --target launcher
-cmake --install _Build/windows --prefix _Build/windows/install
-```
+For compatibility reports, use [COMPATIBILITY.md](COMPATIBILITY.md) definitions and the issue template. Include sanitized excerpts rather than entire logs. Never report a title as playable without evidence.
 
-3. Run from the install tree (`launcher.exe` / `kyty_emulator.exe`).
+## Repository hygiene
 
-Do **not** commit `_Build/` or Release zips into git.
+- Never submit game images, commercial binaries, proprietary firmware, keys, private saves, captures of game memory, extracted shaders or generated caches.
+- Synthetic fixtures must be authored or appropriately licensed; document provenance.
+- Keep build outputs, diagnostic data and local configurations outside the checkout or in ignored directories.
+- Preserve copyright and license notices; see [CREDITS.md](CREDITS.md).
+- AI-assisted contributions must still be reviewed, understood and tested by the submitting contributor.
 
 ## Pull requests
 
-1. Fork and branch from `main`.
-2. Keep PRs focused (one fix or feature).
-3. Describe **why**, not only what.
-4. Note how you tested (build only vs title + log before/after).
-5. Fill out the PR template.
-6. Soft-EXIT → warn patches are OK when labeled as such; prefer real fixes when possible.
-
-### Good PR targets
-
-- Reproducing EXIT signatures from public issues
-- Shader / texture-cache / HLE correctness
-- Logging improvements and crash signatures
-- Docs, templates, CI
-
-### Bad PR targets
-
-- Bundling dumps or firmware
-- Drive-by reformatting of unrelated files
-- Fake “compatibility” claims without evidence
-
-## Code style
-
-Match the surrounding code. Don’t wholesale reformat files you didn’t need to touch.
-
-## License
-
-By contributing, you agree your changes are licensed under **GPL-2.0**, same as this repository. Credit Kyty / KytyPS5 lineage where appropriate.
-
-## Questions
-
-Use [GitHub Discussions](https://github.com/Coder787-source/KytyPlus/discussions) if enabled; otherwise open a Feature / Bug issue with the templates.
+Target the active development branch. Describe the problem, fix, boundary conditions, verification and untested paths. Use the PR template and link relevant issues. No force pushes to shared development branches, and no unrelated history rewrites.

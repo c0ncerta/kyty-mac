@@ -1,42 +1,26 @@
-name: Feature request
-description: Suggest an emulator improvement or tooling change.
-title: "[Feature]: "
+name: Feature proposal
+description: Propose a focused compatibility, correctness, architecture or tooling improvement.
+title: "[Proposal]: "
 labels: ["enhancement"]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Feature ideas are welcome. KytyPlus is early — focus on realistic emulator/HLE/GPU/tooling requests.
-        **Not accepted:** requests for pirated games, firmware dumps, or copyrighted modules.
-
   - type: textarea
     id: problem
     attributes:
-      label: Problem this would solve
-      placeholder: Hard to triage logs / missing HLE stub / no way to disable X…
+      label: Problem and evidence
+      description: Explain the existing limitation and why it matters.
     validations:
       required: true
-
   - type: textarea
-    id: proposal
+    id: design
     attributes:
-      label: Proposed solution
-      placeholder: What you want added or changed.
+      label: Proposed change and alternatives
+      description: Describe affected modules, dependencies and implementation scope.
     validations:
       required: true
-
   - type: textarea
-    id: alternatives
+    id: validation
     attributes:
-      label: Alternatives considered
-      placeholder: Workarounds or other approaches.
+      label: Validation and regression risks
+      description: How will we demonstrate correctness and preserve existing behavior?
     validations:
-      required: false
-
-  - type: checkboxes
-    id: checklist
-    attributes:
-      label: Checklist
-      options:
-        - label: This is not a request for dumps, firmware, or piracy help.
-          required: true
+      required: true
