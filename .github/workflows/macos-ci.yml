@@ -3,7 +3,7 @@ name: macOS build and host checks
 on:
   pull_request:
   push:
-    branches: [main, macos-metal-work, "reorganization/**"]
+    branches: [macos, main, macos-metal-work, "reorganization/**"]
   workflow_dispatch:
     inputs:
       run_hardware_tests:
