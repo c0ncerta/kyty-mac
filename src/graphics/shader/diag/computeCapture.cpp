@@ -210,7 +210,7 @@ public:
 
 	bool ReadBool(bool& v) {
 		uint8_t raw = 0;
-		if (!ReadU8(raw)) {
+		if (!ReadU8(raw) || raw > 1u) {
 			return false;
 		}
 		v = raw != 0;
@@ -373,6 +373,30 @@ Json BuildManifestJson(const CapturedComputeDispatch& capture) {
 	return j;
 }
 
+// Absent data (zero length, including a sentinel offset) is legitimate: a
+// captured dispatch may have hung or a host allocation may not have been mapped.
+bool ValidateBlobReferences(const CapturedComputeDispatch& capture, std::string* out_error) {
+	const auto valid = [&](uint64_t offset, uint64_t size) {
+		return size == 0 ||
+		       (offset <= capture.blob.size() && size <= capture.blob.size() - offset);
+	};
+	for (const auto& buffer: capture.buffers) {
+		if (!valid(buffer.pre_mtl_offset, buffer.pre_mtl_size) ||
+		    !valid(buffer.pre_guest_offset, buffer.pre_guest_size) ||
+		    !valid(buffer.post_mtl_offset, buffer.post_mtl_size)) {
+			return SetError(out_error, fmt::format("out-of-bounds blob reference in buffer {}",
+			                                       buffer.descriptor_index));
+		}
+	}
+	for (const auto& page: capture.srt_pages) {
+		if (!valid(page.blob_offset, page.size)) {
+			return SetError(out_error, fmt::format("out-of-bounds SRT page at 0x{:x}",
+			                                       page.guest_address));
+		}
+	}
+	return true;
+}
+
 } // namespace
 
 bool SaveCapturedDispatch(const std::string& dir_path, const CapturedComputeDispatch& capture,
@@ -382,6 +406,9 @@ bool SaveCapturedDispatch(const std::string& dir_path, const CapturedComputeDisp
 	}
 	if (capture.magic != kCaptureMagic || capture.version != kCaptureVersion) {
 		return SetError(out_error, "invalid capture magic or version");
+	}
+	if (!ValidateBlobReferences(capture, out_error)) {
+		return false;
 	}
 
 	std::error_code ec;
@@ -501,6 +528,7 @@ bool SaveCapturedDispatch(const std::string& dir_path, const CapturedComputeDisp
 bool LoadCapturedDispatchFile(const std::string& file_path, CapturedComputeDispatch& out_capture,
                               std::string* out_error) {
 	out_capture = {};
+	CapturedComputeDispatch capture;
 	std::error_code ec;
 	const auto      file_size = std::filesystem::file_size(file_path, ec);
 	if (ec) {
@@ -521,57 +549,58 @@ bool LoadCapturedDispatchFile(const std::string& file_path, CapturedComputeDispa
 		return SetError(out_error, fmt::format("unsupported .kcsd magic=0x{:08x} version={} in '{}'",
 		                                       magic, version, file_path));
 	}
-	out_capture.magic   = magic;
-	out_capture.version = version;
+	capture.magic   = magic;
+	capture.version = version;
 
 	bool ok = true;
-	ok &= r.ReadU64(out_capture.seq);
-	ok &= r.ReadU64(out_capture.tick);
-	ok &= r.ReadU64(out_capture.shader_id);
-	ok &= r.ReadU64(out_capture.shader_hash);
-	ok &= r.ReadU32(out_capture.wave_size);
-	ok &= r.ReadU32(out_capture.host_subgroup_size);
-	for (uint32_t& v: out_capture.group_count) {
+	ok &= r.ReadU64(capture.seq);
+	ok &= r.ReadU64(capture.tick);
+	ok &= r.ReadU64(capture.shader_id);
+	ok &= r.ReadU64(capture.shader_hash);
+	ok &= r.ReadU32(capture.wave_size);
+	ok &= r.ReadU32(capture.host_subgroup_size);
+	for (uint32_t& v: capture.group_count) {
 		ok &= r.ReadU32(v);
 	}
-	for (uint32_t& v: out_capture.local_size) {
+	for (uint32_t& v: capture.local_size) {
 		ok &= r.ReadU32(v);
 	}
-	for (uint32_t& v: out_capture.dispatch_threads_num) {
+	for (uint32_t& v: capture.dispatch_threads_num) {
 		ok &= r.ReadU32(v);
 	}
-	ok &= r.ReadU32(out_capture.mode);
-	ok &= r.ReadBool(out_capture.use_thread_dimensions);
-	ok &= r.ReadU32(out_capture.lds_size_dwords);
-	ok &= r.ReadU32(out_capture.scratch_size_dwords);
-	ok &= r.ReadU32(out_capture.user_data_base);
-	ok &= r.ReadBool(out_capture.emulate_int64_atomics);
-	ok &= r.ReadBool(out_capture.scalar_graphics_subgroups);
+	ok &= r.ReadU32(capture.mode);
+	ok &= r.ReadBool(capture.use_thread_dimensions);
+	ok &= r.ReadU32(capture.lds_size_dwords);
+	ok &= r.ReadU32(capture.scratch_size_dwords);
+	ok &= r.ReadU32(capture.user_data_base);
+	ok &= r.ReadBool(capture.emulate_int64_atomics);
+	ok &= r.ReadBool(capture.scalar_graphics_subgroups);
 
-	ok &= r.ReadU32Vec(out_capture.code);
-	ok &= r.ReadU32Vec(out_capture.back_code);
-	ok &= r.ReadU32Vec(out_capture.user_data);
-	ok &= r.ReadU32Vec(out_capture.push_data);
-	ok &= r.ReadU32Vec(out_capture.flattened_srt);
-	ok &= r.ReadU32Vec(out_capture.spirv);
-	ok &= r.ReadString(out_capture.msl_source);
-	ok &= r.ReadString(out_capture.msl_entry_point);
-	ok &= r.ReadU32(out_capture.argument_buffer_slot);
-	ok &= r.ReadU32(out_capture.push_constant_slot);
-	ok &= r.ReadU32(out_capture.buffer_size_arg_id);
-	ok &= r.ReadU32(out_capture.buffer_size_count);
-	ok &= r.ReadU32Vec(out_capture.buffer_size_constants);
+	ok &= r.ReadU32Vec(capture.code);
+	ok &= r.ReadU32Vec(capture.back_code);
+	ok &= r.ReadU32Vec(capture.user_data);
+	ok &= r.ReadU32Vec(capture.push_data);
+	ok &= r.ReadU32Vec(capture.flattened_srt);
+	ok &= r.ReadU32Vec(capture.spirv);
+	ok &= r.ReadString(capture.msl_source);
+	ok &= r.ReadString(capture.msl_entry_point);
+	ok &= r.ReadU32(capture.argument_buffer_slot);
+	ok &= r.ReadU32(capture.push_constant_slot);
+	ok &= r.ReadU32(capture.buffer_size_arg_id);
+	ok &= r.ReadU32(capture.buffer_size_count);
+	ok &= r.ReadU32Vec(capture.buffer_size_constants);
 	if (!ok) {
 		return SetError(out_error, fmt::format("corrupt payload in '{}'", file_path));
 	}
 
-	constexpr uint64_t kSerializedBufferRecordBytes = 97u;
+	// Two u32s, one bool, four u32s, four u64s, two u32s, six u64s.
+	constexpr uint64_t kSerializedBufferRecordBytes = 113u;
 	uint64_t           buf_count                    = 0;
 	if (!r.ReadU64(buf_count) || buf_count > r.Remaining() / kSerializedBufferRecordBytes) {
 		return SetError(out_error, fmt::format("corrupt buffer count in '{}'", file_path));
 	}
-	out_capture.buffers.resize(static_cast<size_t>(buf_count));
-	for (auto& b: out_capture.buffers) {
+	capture.buffers.resize(static_cast<size_t>(buf_count));
+	for (auto& b: capture.buffers) {
 		ok &= r.ReadU32(b.source_index);
 		ok &= r.ReadU32(b.descriptor_index);
 		ok &= r.ReadBool(b.written);
@@ -600,8 +629,8 @@ bool LoadCapturedDispatchFile(const std::string& file_path, CapturedComputeDispa
 	if (!r.ReadU64(page_count) || page_count > r.Remaining() / kSerializedPageRecordBytes) {
 		return SetError(out_error, fmt::format("corrupt SRT page count in '{}'", file_path));
 	}
-	out_capture.srt_pages.resize(static_cast<size_t>(page_count));
-	for (auto& p: out_capture.srt_pages) {
+	capture.srt_pages.resize(static_cast<size_t>(page_count));
+	for (auto& p: capture.srt_pages) {
 		ok &= r.ReadU64(p.guest_address);
 		ok &= r.ReadU64(p.size);
 		ok &= r.ReadU64(p.blob_offset);
@@ -614,11 +643,18 @@ bool LoadCapturedDispatchFile(const std::string& file_path, CapturedComputeDispa
 	if (!r.ReadU64(blob_size) || blob_size > r.Remaining()) {
 		return SetError(out_error, fmt::format("corrupt blob size in '{}'", file_path));
 	}
-	out_capture.blob.resize(static_cast<size_t>(blob_size));
-	if (!r.ReadBytes(out_capture.blob.data(), out_capture.blob.size())) {
+	capture.blob.resize(static_cast<size_t>(blob_size));
+	if (!r.ReadBytes(capture.blob.data(), capture.blob.size())) {
 		return SetError(out_error, fmt::format("truncated blob in '{}'", file_path));
 	}
 
+	if (r.Remaining() != 0) {
+		return SetError(out_error, fmt::format("unexpected trailing data in '{}'", file_path));
+	}
+	if (!ValidateBlobReferences(capture, out_error)) {
+		return false;
+	}
+	out_capture = std::move(capture);
 	return true;
 }
 
@@ -633,13 +669,18 @@ bool LoadCapturedDispatchDirectory(const std::string&                    dir_pat
 	}
 
 	std::vector<std::filesystem::path> files;
-	for (const auto& entry: std::filesystem::directory_iterator(dir, ec)) {
-		if (ec) {
-			return SetError(out_error, fmt::format("error iterating '{}': {}", dir_path, ec.message()));
+	for (auto it = std::filesystem::directory_iterator(dir, ec);
+	     !ec && it != std::filesystem::directory_iterator();
+	     it.increment(ec)) {
+		if (it->is_regular_file(ec) && it->path().extension() == ".kcsd") {
+			files.push_back(it->path());
 		}
-		if (entry.is_regular_file() && entry.path().extension() == ".kcsd") {
-			files.push_back(entry.path());
-		}
+	}
+	if (ec) {
+		return SetError(out_error, fmt::format("error iterating '{}': {}", dir_path, ec.message()));
+	}
+	if (files.empty()) {
+		return SetError(out_error, fmt::format("no .kcsd dispatches in '{}'", dir_path));
 	}
 	std::sort(files.begin(), files.end());
 
