@@ -649,6 +649,7 @@ if(BUILD_TESTING)
 	add_test(NAME archive_file COMMAND $<TARGET_FILE:archive_file_tests>)
 	add_test(NAME trophy_system COMMAND $<TARGET_FILE:trophy_system_tests>)
 	add_test(NAME avplayer_file COMMAND $<TARGET_FILE:avplayer_file_tests>)
+	add_test(NAME avplayer_stream COMMAND $<TARGET_FILE:avplayer_file_tests> --stream-only)
 	add_test(NAME vdecsw COMMAND $<TARGET_FILE:vdecsw_tests>)
 	add_test(NAME bit_array COMMAND $<TARGET_FILE:bit_array_tests>)
 	add_test(NAME lru_cache COMMAND $<TARGET_FILE:lru_cache_tests>)
@@ -721,8 +722,8 @@ if(BUILD_TESTING)
 	set_tests_properties(
 		emulator_cli_regression emulator_user_name_cli emulator_user_name_too_long emulator_present_mode_cli
 		emulator_present_mode_invalid shader_capture scalar_provenance image_page_table
-		archive_file bit_array lru_cache shader_vertex_metadata
-		resource_materialization resource_tracking sync_on_address
+		archive_file avplayer_stream bit_array lru_cache shader_vertex_metadata
+		resource_materialization resource_tracking sync_on_address event_queue_lifetime
 		PROPERTIES LABELS "host-cpu")
 	add_custom_target(kyty_tests DEPENDS
 		ime_dialog_tests
