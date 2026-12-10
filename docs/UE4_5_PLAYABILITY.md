@@ -1,5 +1,7 @@
 # UE4 / UE5 Playability Roadmap
 
+> **Historical note:** inherited development record. Its observations and targets have not been revalidated on the current macOS Metal branch; see [current compatibility](../COMPATIBILITY.md).
+
 Goal: make UE4/5 titles on KytyPlus reach **playable** — starting with Hogwarts Legacy, generalizing to
 the whole UE4/5 category. "Real behavior preferred" means: implement the actual semantics (correct
 ENOENT, correct positional reads, correct syscall behavior), not stubs that return OK.

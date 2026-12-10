@@ -1,5 +1,7 @@
 # Async Pipeline Compilation
 
+> **Historical note:** inherited development record. Its observations and targets have not been revalidated on the current macOS Metal branch; see [current compatibility](COMPATIBILITY.md).
+
 **Status:** code-complete, *not build-verified* (this environment cannot compile a
 Vulkan/Qt/CMake emulator binary). Structurally verified: header/declaration/definition
 parity, brace/paren balance, thread-safety of every shared object a worker touches.

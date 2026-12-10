@@ -1,5 +1,7 @@
 # Sonic Superstars (PPSA06888)
 
+> **Historical note:** inherited development record. Its observations and targets have not been revalidated on the current macOS Metal branch; see [current compatibility](../COMPATIBILITY.md).
+
 ## Compatibility
 
 **Playable**, based on sustained user-reported gameplay on a Ryzen AI 5 340 / Radeon

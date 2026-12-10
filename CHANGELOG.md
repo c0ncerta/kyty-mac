@@ -18,4 +18,15 @@ Changes are recorded by source commit until the independently named project adop
 - Added architecture, Metal, shader diagnostic, development, roadmap and attribution documentation.
 - Reworked contribution and reporting templates; removed inherited promotional artwork from the branch tip.
 
-Additional implementation and validation changes should be recorded here after review; historical upstream releases remain in Git history.
+### Software and tests
+
+- Separate Metal startup from the Vulkan window implementation and avoid MoltenVK device discovery in the macOS launcher.
+- Report the actual host execution mode (including Rosetta); keep existing guest CPU execution unchanged.
+- Restore the existing `--user-name` CLI contract and correct non-copyable pipeline ownership in the Vulkan regression suite.
+- Validate capture record bounds, reject malformed/incomplete input, prevent truncated differential matches, and use oracle PRE rather than POST state for chain replay.
+- Add synthetic capture serialization/classification regressions and device-independent SPIR-V-to-MSL translation checks.
+- Add macOS Rosetta Release/Debug/diagnostic presets and a separately constrained ARM64 host-test preset. Register and build `kyty_tests` explicitly.
+- Separate hosted CPU checks from opt-in hardware CTest; make legacy packaging manual and read-only. Add experimental local app/disk-image staging.
+- Ignore private captures, shader caches, saves, packages, and signing credentials.
+
+Historical upstream releases remain in Git history. See the validation report for tested capabilities and environment constraints.

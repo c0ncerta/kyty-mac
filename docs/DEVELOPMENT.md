@@ -21,6 +21,8 @@ ctest --preset macos-rosetta-release --output-on-failure
 
 Use `macos-rosetta-debug` for debug builds, `macos-rosetta-diagnostics` for diagnostic builds and `macos-arm64-metal-tests` for the intentionally restricted, native ARM64 host-side Metal test configuration. Substitute the same preset name in configure, build and test commands.
 
+Hosted CI uses `ctest --preset macos-rosetta-release -L host-cpu` for device-independent tests. Full CTest remains separate and may require physical Metal hardware, an active display session, guest address-space reservation support, and a Vulkan reference loader for inherited Vulkan tests.
+
 Use `cmake --list-presets` to inspect available configurations. To run an individual test, select its exact registered CTest name with `ctest --preset macos-rosetta-release -R <name> --output-on-failure`.
 
 The manual headless configuration shown in the [README](../README.md) can also be used when debugging CMake directly. The optional Qt launcher requires a matching Qt installation and `KYTY_BUILD_LAUNCHER=ON`; set `CMAKE_PREFIX_PATH` accordingly.
@@ -42,7 +44,7 @@ Build and install outputs are disposable. Use distinct cache and working directo
 
 Treat pipeline caches, shader artifacts, diagnostic captures, saves and title files as sensitive local data. Do not check them into source control.
 
-Application bundles and disk images are future distribution formats. Before publishing either, validate loader paths, embedded dependencies, signatures, entitlement requirements and startup on a clean target machine. Include required notices and corresponding source for the exact build.
+Experimental local application/disk-image staging is available through `scripts/package_macos.sh <build-directory> <output.dmg>` after configuring a Qt-enabled x86-64 build. It is not a notarized or validated release. Before publishing either, validate loader paths, embedded dependencies, signatures, entitlement requirements and startup on a clean target machine. Include required notices and corresponding source for the exact build.
 
 ## Existing technical notes
 
