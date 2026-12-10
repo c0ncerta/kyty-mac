@@ -1,5 +1,7 @@
 # Internal Resolution Scale (iGPU bandwidth diet) — design & status
 
+> **Historical note:** inherited development record. Its observations and targets have not been revalidated on the current macOS Metal branch; see [current compatibility](../COMPATIBILITY.md).
+
 Target hardware: Steam Deck / Radeon 780M class machines (~44–120 GB/s memory bandwidth
 vs the PS5's 448 GB/s). Rendering the scene at 50–25% internal resolution and upscaling
 with FSR 1.0 is the single biggest bandwidth/fill-rate lever for this class. FSR alone

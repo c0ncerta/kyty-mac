@@ -1361,6 +1361,307 @@ void TestIndirectImageSamplerClasses(bool mixed) {
   }
 }
 
+void TestIndirectDirectorySlotAndLargeCandidateInterning() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  using Libs::Graphics::DstSel;
+  using ProsperoFormat = Libs::Graphics::Prospero::BufferFormat;
+
+  Program program;
+  program.stage = Libs::Graphics::ShaderType::Compute;
+  program.srt_plan_complete = true;
+  program.resource_tracking_complete = true;
+  auto &block = AddValueBlock(program);
+
+  auto add_table = [&](uint32_t reg_base, uint32_t source_idx) {
+    DescriptorSource tbl{};
+    tbl.dword_count = 4u;
+    for (uint32_t d = 0; d < 4u; ++d) {
+      tbl.dwords[d] = Value(&block.AppendNewInst(
+          ValueOpcode::GetUserData, {Value(static_cast<ScalarReg>(reg_base + d))}));
+    }
+    program.descriptor_sources.push_back(tbl);
+
+    DescriptorSource root{};
+    root.dword_count = 4u;
+    root.dwords.fill(Value(0u));
+    root.indirect_descriptor.emplace(DescriptorSource::IndirectDescriptor{
+        .table_source = source_idx,
+        .table_stride = 16u,
+        .indexed = true,
+    });
+    const uint32_t root_src = static_cast<uint32_t>(program.descriptor_sources.size());
+    program.descriptor_sources.push_back(root);
+
+    BufferResource buf{};
+    buf.source = root_src;
+    buf.read = true;
+    buf.max_byte_extent = 4u;
+    program.info.buffers.push_back(buf);
+  };
+
+  add_table(0u, 0u); // source=0, root_src=1, buffer=0
+  add_table(4u, 2u); // source=2, root_src=3, buffer=1
+
+  const auto plan = ExtractResourcePlan(program);
+  Check(plan.indirect_directory_count == 2u &&
+            plan.info.buffers[0].indirect_directory_slot == 0u &&
+            plan.info.buffers[1].indirect_directory_slot == 1u,
+        "deterministic indirect directory slots were not assigned");
+
+  // Memory layout: table0 at 0x1000 (up to 300 V# entries = 4800 bytes),
+  // table1 at 0x8000 (8 V# entries = 128 bytes).
+  static constexpr uint64_t kMemBase = 0x100000ull;
+  struct Memory {
+    std::array<uint32_t, 0x4000> words{};
+  } memory;
+
+  auto make_vsharp = [&](uint64_t addr, uint32_t num_records, uint32_t stride) {
+    const uint32_t lo = static_cast<uint32_t>(addr);
+    const uint32_t hi = static_cast<uint32_t>((addr >> 32u) & 0xffffu);
+    const uint32_t rsrc1 = hi | ((stride & 0x3fffu) << 16u);
+    const uint32_t rsrc3 = (static_cast<uint32_t>(ProsperoFormat::k32UInt) << 12u) |
+                           DstSel(4, 5, 6, 7);
+    return std::array<uint32_t, 4>{lo, rsrc1, num_records, rsrc3};
+  };
+
+  auto write_vsharp = [&](uint32_t byte_off, std::array<uint32_t, 4> vs) {
+    std::copy_n(vs.data(), 4u, memory.words.begin() + byte_off / 4u);
+  };
+
+  // Populate table1 with 4 unique non-null V#s and duplicates
+  for (uint32_t i = 0; i < 8u; ++i) {
+    const uint32_t uniq = (i % 4u) + 1u;
+    write_vsharp(0x8000u + i * 16u,
+                 make_vsharp(0x500000ull + uniq * 64u, 4u, 4u));
+  }
+
+  auto populate_table0 = [&](uint32_t count, uint32_t unique_mod) {
+    std::fill_n(memory.words.begin() + 0x1000u / 4u, 320u * 4u, 0u);
+    for (uint32_t i = 0; i < count; ++i) {
+      if (i == 0u || (i >= 210u && i % 7u == 0u)) {
+        continue; // Keep null at slot 0 and periodic holes past first pass
+      }
+      const uint32_t tag = i % unique_mod;
+      write_vsharp(0x1000u + i * 16u,
+                   make_vsharp(0x200000ull + tag * 64u, 8u, 4u));
+    }
+  };
+
+  auto read_mem = +[](void *ud, uint64_t addr, std::span<uint32_t> values) -> bool {
+    const auto &mem = *static_cast<const Memory *>(ud);
+    if (addr < kMemBase || addr - kMemBase + values.size_bytes() > sizeof(mem.words)) {
+      return false;
+    }
+    const size_t idx = (addr - kMemBase) / 4u;
+    std::copy_n(mem.words.begin() + idx, values.size(), values.begin());
+    return true;
+  };
+
+  populate_table0(12u, 6u);
+  const auto t0_small = make_vsharp(kMemBase + 0x1000u, 12u, 16u);
+  const auto t1_small = make_vsharp(kMemBase + 0x8000u, 8u, 16u);
+  std::array<uint32_t, 8> ud_small{t0_small[0], t0_small[1], t0_small[2], t0_small[3],
+                                   t1_small[0], t1_small[1], t1_small[2], t1_small[3]};
+  SrtRuntime rt_small{.user_data = ud_small,
+                      .read_memory = read_mem,
+                      .userdata = &memory,
+                      .read_specialization_memory = read_mem};
+
+  ResourceSnapshot snap1;
+  ResourceSpecialization spec1;
+  Check(MaterializeResources(plan, rt_small, snap1, spec1),
+        "small multi-table indirect materialization failed");
+  const uint32_t off1_small = spec1.buffers[1].indirect_mapping_offset;
+  Check(spec1.buffers[0].indirect_directory_slot == 0u &&
+            spec1.buffers[1].indirect_directory_slot == 1u &&
+            snap1.flattened_srt[0] == spec1.buffers[0].indirect_mapping_offset &&
+            snap1.flattened_srt[1] == off1_small &&
+            snap1.flattened_srt[off1_small] == 8u,
+        "directory slots did not point to indirect mapping tables");
+
+  // Grow table0 to 300 entries sharing the same 6 unique V#s so off1 shifts by +288 words.
+  populate_table0(300u, 6u);
+  const auto t0_large = make_vsharp(kMemBase + 0x1000u, 300u, 16u);
+  std::array<uint32_t, 8> ud_large{t0_large[0], t0_large[1], t0_large[2], t0_large[3],
+                                   t1_small[0], t1_small[1], t1_small[2], t1_small[3]};
+  SrtRuntime rt_large{.user_data = ud_large,
+                      .read_memory = read_mem,
+                      .userdata = &memory,
+                      .read_specialization_memory = read_mem};
+
+  ResourceSnapshot snap2 = snap1;
+  ResourceSpecialization spec2 = spec1;
+  Check(MaterializeResources(plan, rt_large, snap2, spec2),
+        "large multi-table indirect materialization failed");
+  const uint32_t off1_large = spec2.buffers[1].indirect_mapping_offset;
+  Check(off1_large > off1_small + 250u,
+        "table0 growth did not shift table1 indirect mapping offset");
+  Check(spec2 == spec1,
+        "shifted indirect_mapping_offset caused spurious specialization change");
+  Check(snap2.flattened_srt[1] == off1_large &&
+            snap2.flattened_srt[off1_large] == 8u &&
+            snap2.flattened_srt[off1_large + 1u] == 1u &&
+            snap2.flattened_srt[off1_large + 5u] == 1u &&
+            snap2.flattened_srt[off1_large + 2u] == 2u &&
+            snap2.flattened_srt[off1_large + 6u] == 2u,
+        "directory slot did not track shifted mapping offset or deduplication lost ordinals");
+
+  // Also verify >16 unique candidates (200 unique V#s + holes + duplicates) via O(1) hash interner.
+  populate_table0(300u, 200u);
+  ResourceSnapshot snap3;
+  ResourceSpecialization spec3;
+  Check(MaterializeResources(plan, rt_large, snap3, spec3),
+        "large unique candidate materialization failed");
+  const uint32_t off0_3 = snap3.flattened_srt[0];
+  Check(spec3.buffers.size() == 2u + 200u + 4u &&
+            snap3.flattened_srt[off0_3] == 300u &&
+            snap3.flattened_srt[off0_3 + 1u + 210u] == 0u &&
+            snap3.flattened_srt[off0_3 + 1u + 1u] != 0u &&
+            snap3.flattened_srt[off0_3 + 1u + 201u] ==
+                snap3.flattened_srt[off0_3 + 1u + 1u],
+        "O(1) hash candidate interning dropped uniqueness or duplicate mapping");
+}
+
+void TestBoundedDepthImageTableFiltersIncompatibleFormats() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  using Libs::Graphics::DstSel;
+  using ProsperoFormat = Libs::Graphics::Prospero::BufferFormat;
+  using TextureNumericClass = Libs::Graphics::Prospero::TextureNumericClass;
+
+  const auto make_tsharp = [](uint32_t w0, ProsperoFormat format,
+                              Libs::Graphics::Prospero::ImageType type) {
+    return std::array<uint32_t, 8>{
+        w0,
+        (static_cast<uint32_t>(format) << 20u),
+        0x001fc01fu,
+        DstSel(4, 5, 6, 7) | (static_cast<uint32_t>(type) << 28u),
+        0u,
+        0u,
+        0u,
+        0u,
+    };
+  };
+
+  static constexpr uint64_t kMemBase = 0x200000ull;
+  struct HeapMemory {
+    std::array<uint32_t, 6u * 8u> words{};
+  } memory;
+
+  const auto write_slot = [&](uint32_t slot, std::array<uint32_t, 8> tsharp) {
+    std::copy_n(tsharp.data(), 8u, memory.words.begin() + slot * 8u);
+  };
+  write_slot(1u, make_tsharp(0x100u, ProsperoFormat::k32Float,
+                             Libs::Graphics::Prospero::ImageType::kColor2D));
+  write_slot(2u, make_tsharp(0x200u, ProsperoFormat::k32UInt,
+                             Libs::Graphics::Prospero::ImageType::kColor2DArray));
+  write_slot(3u, make_tsharp(0x300u, ProsperoFormat::k32SInt,
+                             Libs::Graphics::Prospero::ImageType::kColor2D));
+  write_slot(4u, make_tsharp(0x400u, ProsperoFormat::k8UScaled,
+                             Libs::Graphics::Prospero::ImageType::kColor2D));
+  write_slot(5u, make_tsharp(0x500u, ProsperoFormat::k16Float,
+                             Libs::Graphics::Prospero::ImageType::kColor2D));
+
+  Program program;
+  program.stage = Libs::Graphics::ShaderType::Compute;
+  program.srt_plan_complete = true;
+  program.resource_tracking_complete = true;
+  auto &block = AddValueBlock(program);
+
+  DescriptorSource tbl{};
+  tbl.dword_count = 4u;
+  for (uint32_t d = 0; d < 4u; ++d) {
+    tbl.dwords[d] = Value(&block.AppendNewInst(
+        ValueOpcode::GetUserData, {Value(static_cast<ScalarReg>(d))}));
+  }
+  program.descriptor_sources.push_back(tbl);
+
+  DescriptorSource root{};
+  root.dword_count = 8u;
+  root.dwords.fill(Value(0u));
+  root.indirect_descriptor.emplace(DescriptorSource::IndirectDescriptor{
+      .table_source = 0u,
+      .table_stride = 32u,
+      .indexed = true,
+  });
+  program.descriptor_sources.push_back(root);
+
+  program.info.images.push_back({
+      .source = 1u,
+      .resource_class = ImageResourceClass::Sampled,
+      .dimension = Libs::Graphics::ShaderRecompiler::Decoder::ImageDimension::Dim2D,
+      .depth_compare = true,
+  });
+
+  const auto plan = ExtractResourcePlan(program);
+  const std::array<uint32_t, 4> user_data{
+      static_cast<uint32_t>(kMemBase),
+      static_cast<uint32_t>((kMemBase >> 32u) & 0xffffu) | (32u << 16u),
+      6u,
+      (static_cast<uint32_t>(ProsperoFormat::k32UInt) << 12u) | DstSel(4, 5, 6, 7),
+  };
+  const SrtRuntime runtime{
+      .user_data = user_data,
+      .userdata = &memory,
+      .read_specialization_memory =
+          +[](void *ud, uint64_t addr, std::span<uint32_t> values) -> bool {
+        const auto &mem = *static_cast<const HeapMemory *>(ud);
+        if (addr < kMemBase ||
+            addr - kMemBase + values.size_bytes() > sizeof(mem.words)) {
+          return false;
+        }
+        std::copy_n(mem.words.begin() + (addr - kMemBase) / 4u, values.size(),
+                    values.begin());
+        return true;
+      },
+  };
+
+  ResourceSnapshot snapshot;
+  ResourceSpecialization specialization;
+  Check(MaterializeResources(plan, runtime, snapshot, specialization),
+        "bounded depth-compare image table rejected unrelated heap formats");
+  Check(snapshot.images.size() == 3u && snapshot.images[1].dwords[0] == 0x100u &&
+            snapshot.images[2].dwords[0] == 0x500u &&
+            specialization.images[1].numeric_class == TextureNumericClass::Float &&
+            specialization.images[2].numeric_class == TextureNumericClass::Float,
+        "bounded depth-compare heap failed to keep compatible Float candidates");
+  const auto mapping_offset = specialization.images[0].indirect_mapping_offset;
+  Check(snapshot.flattened_srt[mapping_offset + 1u + 0u * 8u] == 0u &&
+            snapshot.flattened_srt[mapping_offset + 1u + 1u * 8u] == 1u &&
+            snapshot.flattened_srt[mapping_offset + 1u + 2u * 8u] == 0u &&
+            snapshot.flattened_srt[mapping_offset + 1u + 3u * 8u] == 0u &&
+            snapshot.flattened_srt[mapping_offset + 1u + 4u * 8u] == 0u &&
+            snapshot.flattened_srt[mapping_offset + 1u + 5u * 8u] == 2u,
+        "bounded depth-compare heap did not zero incompatible format ordinals");
+
+  // Direct (non-bounded) depth-compare with k32UInt must still fail specialization.
+  Program direct_program;
+  direct_program.stage = Libs::Graphics::ShaderType::Compute;
+  direct_program.srt_plan_complete = true;
+  direct_program.resource_tracking_complete = true;
+  auto &direct_block = AddValueBlock(direct_program);
+  DescriptorSource direct_src{};
+  direct_src.dword_count = 8u;
+  for (uint32_t d = 0; d < 8u; ++d) {
+    direct_src.dwords[d] = Value(&direct_block.AppendNewInst(
+        ValueOpcode::GetUserData, {Value(static_cast<ScalarReg>(d))}));
+  }
+  direct_program.descriptor_sources.push_back(direct_src);
+  direct_program.info.images.push_back({
+      .source = 0u,
+      .resource_class = ImageResourceClass::Sampled,
+      .dimension = Libs::Graphics::ShaderRecompiler::Decoder::ImageDimension::Dim2D,
+      .depth_compare = true,
+  });
+  const auto direct_plan = ExtractResourcePlan(direct_program);
+  const auto bad_tsharp = make_tsharp(0x200u, ProsperoFormat::k32UInt,
+                                      Libs::Graphics::Prospero::ImageType::kColor2DArray);
+  ResourceSnapshot direct_snap;
+  ResourceSpecialization direct_spec;
+  Check(!MaterializeResources(direct_plan, {.user_data = bad_tsharp}, direct_snap,
+                              direct_spec),
+        "direct depth-compare k32UInt image unexpectedly succeeded specialization");
+}
+
 } // namespace
 
 namespace Common {
@@ -1399,6 +1700,8 @@ int main() {
   TestSignedStorageSpecialization();
   TestBc5StorageSpecialization();
   for (const bool mixed : {false, true}) TestIndirectImageSamplerClasses(mixed);
+  TestIndirectDirectorySlotAndLargeCandidateInterning();
+  TestBoundedDepthImageTableFiltersIncompatibleFormats();
   std::puts("ResourceMaterializationTests: all cases passed");
   return 0;
 }

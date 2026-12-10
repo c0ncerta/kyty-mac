@@ -52,7 +52,7 @@ QString EmulatorDir(QWidget* parent) {
 // Collect host system info to bundle with a shared log (no PII).
 QString CollectSystemInfo() {
 	QString info;
-	info += QStringLiteral("== KytyPlus bug report ==\n");
+	info += QStringLiteral("== Kyty-Mac bug report ==\n");
 
 #if defined(_WIN32)
 	OSVERSIONINFOEXW osvi{};
@@ -120,7 +120,7 @@ LogViewerDialog::LogViewerDialog(QWidget* parent): QDialog(parent) {
 		QMessageBox::information(
 		    this, tr("Share Log"),
 		    tr("Log copied to clipboard.\n\nPlease paste it into a GitHub issue at:\n"
-		       "https://github.com/Coder787-source/KytyPlus/issues\n\n"
+		       "https://github.com/c0ncerta/kyty-mac/issues\n\n"
 		       "Include the game title and what you observed (boot, menu, in-game, crash)."));
 	});
 

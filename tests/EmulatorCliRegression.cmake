@@ -51,7 +51,8 @@ expect_package_path("discussion 15 legacy launcher arguments"
 expect_argument_error("explicit 4K plus Off remains invalid" "dimensions require"
   --upscaler-method Off --fsr-output-width 3840 --fsr-output-height 2160)
 expect_argument_error("dimension pair validation" "supplied as a pair"
-  --fsr-output-width 0)
+  --fsr-output-width 3840)
+expect_package_path("explicit zero output width retains zero-height default" --fsr-output-width 0)
 expect_argument_error("invalid render dimension" "invalid dimension"
   --fsr-output-width -1)
 expect_package_path("Off then Fsr1 follows final method"

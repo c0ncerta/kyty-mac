@@ -165,7 +165,11 @@ void CheckVideoReadAhead(const std::filesystem::path& root) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+	const bool stream_only = argc == 2 && std::string_view(argv[1]) == "--stream-only";
+	if (argc != 1 && !stream_only) {
+		return 2;
+	}
 	const auto root = std::filesystem::temp_directory_path() /
 	    ("kyty_avio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
 	Check(std::filesystem::create_directories(root), "create fixture directory");
@@ -209,7 +213,9 @@ int main() {
 		Check(!missing.Init("/unmounted/movie.bin"), "reject unmapped media");
 	}
 	content_root = root;
-	CheckVideoReadAhead(root);
+	if (!stream_only) {
+		CheckVideoReadAhead(root);
+	}
 	std::error_code error;
 	std::filesystem::remove_all(root, error);
 	Check(!error, "release all archive handles");

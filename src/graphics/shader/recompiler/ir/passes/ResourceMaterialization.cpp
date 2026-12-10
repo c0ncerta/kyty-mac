@@ -162,6 +162,100 @@ bool DescriptorIsCube(const DescriptorValue& descriptor) {
 	       Prospero::ImageType::kCube;
 }
 
+struct ImageFormatTraits {
+	Prospero::BufferFormat        format            = Prospero::BufferFormat::kInvalid;
+	bool                          fmask             = false;
+	Prospero::BufferFormat        conversion_format = Prospero::BufferFormat::kInvalid;
+	bool                          raw_sint_storage  = false;
+	Prospero::TextureNumericClass numeric_class     = Prospero::TextureNumericClass::Unsupported;
+};
+
+ImageFormatTraits ClassifyImageFormat(const ImageResource& base, const DescriptorValue& descriptor) {
+	ImageFormatTraits result;
+	result.format            = static_cast<Prospero::BufferFormat>((descriptor.dwords[1] >> 20u) & 0x1ffu);
+	result.fmask             = Prospero::IsFmaskTextureFormat(result.format);
+	result.conversion_format = ImageConversionFormat(result.format);
+	const auto raw_sint_format = RawSignedStorageFormat(base, result.format);
+	result.raw_sint_storage    = raw_sint_format != Prospero::BufferFormat::kInvalid;
+	if (raw_sint_format == Prospero::BufferFormat::k16UInt) result.conversion_format = result.format;
+	result.numeric_class = Prospero::SampledTextureNumericClass(
+	    Prospero::RemapTextureFormat(result.format));
+	return result;
+}
+
+enum class ImageFormatRejectReason : uint8_t {
+	None,
+	AtomicFormat,
+	FmaskIndirectOrSampled,
+	PackedUnormIndirect,
+	StorageUnsupported,
+	Bc5StorageRequirements,
+	SampledUnsupported,
+};
+
+ImageFormatRejectReason ValidateImageDescriptorFormat(const ImageResource& base,
+                                                      const ImageFormatTraits& traits,
+                                                      Decoder::ImageDimension dimension,
+                                                      bool cube, bool indirect,
+                                                      bool sampled_pair) {
+	const bool storage = base.resource_class == ImageResourceClass::Storage;
+	if (base.atomic &&
+	    (base.atomic64 ? traits.format != Prospero::BufferFormat::k32_32UInt
+	                   : traits.format != Prospero::BufferFormat::k32UInt &&
+	                         traits.format != Prospero::BufferFormat::k32SInt &&
+	                         traits.format != Prospero::BufferFormat::k32Float)) {
+		return ImageFormatRejectReason::AtomicFormat;
+	}
+	if (traits.fmask && (storage || base.depth_compare || indirect || sampled_pair)) {
+		return ImageFormatRejectReason::FmaskIndirectOrSampled;
+	}
+	if (!storage && traits.format == Prospero::BufferFormat::k11_11_10UNorm && indirect) {
+		return ImageFormatRejectReason::PackedUnormIndirect;
+	}
+	if (storage) {
+		if ((!traits.raw_sint_storage && traits.numeric_class == Prospero::TextureNumericClass::Sint) ||
+		    traits.numeric_class == Prospero::TextureNumericClass::Unsupported) {
+			return ImageFormatRejectReason::StorageUnsupported;
+		}
+		if (Prospero::IsBc5Format(traits.format) &&
+		    (!base.written || base.read || base.atomic ||
+		     traits.numeric_class != Prospero::TextureNumericClass::Float ||
+		     dimension != Decoder::ImageDimension::Dim2D || cube ||
+		     base.mip_mode == ImageMipMode::Dynamic)) {
+			return ImageFormatRejectReason::Bc5StorageRequirements;
+		}
+		return ImageFormatRejectReason::None;
+	}
+	if (traits.numeric_class == Prospero::TextureNumericClass::Unsupported ||
+	    (base.depth_compare && traits.numeric_class != Prospero::TextureNumericClass::Float)) {
+		return ImageFormatRejectReason::SampledUnsupported;
+	}
+	return ImageFormatRejectReason::None;
+}
+
+bool BoundedImageDescriptorCompatible(const ImageResource& image,
+                                      const DescriptorValue& value) {
+	const auto descriptor_dimension = DescriptorDimension(value, image.dimension);
+	if (descriptor_dimension != image.dimension) {
+		return false;
+	}
+	const auto traits = ClassifyImageFormat(image, value);
+	// Preserve failure reporting for genuinely unsupported image formats so reachable
+	// non-sampled or corrupt descriptors are caught by specialization instead of masked.
+	if (traits.numeric_class == Prospero::TextureNumericClass::Unsupported) {
+		return true;
+	}
+	if (ValidateImageDescriptorFormat(image, traits, descriptor_dimension, DescriptorIsCube(value),
+	                                  true, false) != ImageFormatRejectReason::None) {
+		return false;
+	}
+	if (image.resource_class != ImageResourceClass::Storage && image.depth_compare &&
+	    traits.conversion_format != Prospero::BufferFormat::kInvalid) {
+		return false;
+	}
+	return true;
+}
+
 uint32_t ImageMipCount(const ImageResource& image, const DescriptorValue& descriptor) {
 	if (image.mip_mode != ImageMipMode::Dynamic || NullImageDescriptor(descriptor)) {
 		return 1;
@@ -530,10 +624,27 @@ bool ResolveSelectorKeys(const DescriptorSource::IndirectDescriptor& indirect,
 	return true;
 }
 
+uint64_t Mix64(uint64_t x) {
+	x += 0x9e3779b97f4a7c15ull;
+	x = (x ^ (x >> 30u)) * 0xbf58476d1ce4e5b9ull;
+	x = (x ^ (x >> 27u)) * 0x94d049bb133111ebull;
+	return x ^ (x >> 31u);
+}
+
+uint64_t HashDescriptorValue(const DescriptorValue& v) {
+	uint64_t h = Mix64(v.dword_count);
+	for (uint32_t i = 0; i < 4u; ++i) {
+		const uint64_t pair = (static_cast<uint64_t>(v.dwords[i * 2u + 1u]) << 32u) | v.dwords[i * 2u];
+		h = Mix64(h ^ pair);
+	}
+	return h;
+}
+
 template <typename Specialization, typename Normalize>
 bool MaterializeIndirectDescriptor(const ResourcePlan&                         program,
                                    uint32_t source_index,
                                    uint32_t resource_index, uint32_t dword_count, uint32_t read_dwords,
+                                   uint32_t directory_slot,
                                    const SrtRuntime& runtime, SrtWalker& clean,
                                    ResourceSnapshot&             snapshot,
                                    std::vector<DescriptorValue>& descriptors,
@@ -548,19 +659,64 @@ bool MaterializeIndirectDescriptor(const ResourcePlan&                         p
 	auto& keys = selector_keys != nullptr ? selector_keys->values : program.material_keys;
 	const auto children_begin = descriptors.size();
 	const auto root_resource = specializations[resource_index];
+	auto& intern_buckets = program.intern_buckets;
+	size_t intern_bucket_count = 0u;
+	const auto rehash_intern_table = [&](size_t new_bucket_count) {
+		intern_buckets.assign(new_bucket_count, UINT32_MAX);
+		intern_bucket_count = new_bucket_count;
+		const size_t mask = new_bucket_count - 1u;
+		const size_t count = descriptors.size() - children_begin;
+		for (size_t rel = 0; rel < count; ++rel) {
+			size_t slot = static_cast<size_t>(HashDescriptorValue(descriptors[children_begin + rel])) & mask;
+			while (intern_buckets[slot] != UINT32_MAX) {
+				slot = (slot + 1u) & mask;
+			}
+			intern_buckets[slot] = static_cast<uint32_t>(rel);
+		}
+	};
 	const auto intern_candidate = [&](const DescriptorValue& candidate, uint32_t& ordinal) {
 		ordinal = 0u;
 		if (candidate == descriptors[resource_index]) return true;
-		const auto found = std::find(descriptors.begin() + children_begin, descriptors.end(), candidate);
-		ordinal = static_cast<uint32_t>(found - descriptors.begin() - children_begin + 1u);
-		if (found == descriptors.end()) {
-			if (descriptors.size() >= maximum_resources) return false;
-			descriptors.push_back(candidate);
-			auto child = root_resource;
-			child.indirect_root = resource_index;
-			specializations.push_back(child);
+		const size_t current_count = descriptors.size() - children_begin;
+		if (intern_bucket_count == 0u) {
+			if (current_count < 16u) {
+				const auto found = std::find(descriptors.begin() + children_begin, descriptors.end(), candidate);
+				ordinal = static_cast<uint32_t>(found - descriptors.begin() - children_begin + 1u);
+				if (found == descriptors.end()) {
+					if (descriptors.size() >= maximum_resources) return false;
+					descriptors.push_back(candidate);
+					auto child = root_resource;
+					child.indirect_root = resource_index;
+					specializations.push_back(child);
+				}
+				return true;
+			}
+			rehash_intern_table(64u);
 		}
-		return true;
+		if ((current_count + 1u) * 2u > intern_bucket_count) {
+			rehash_intern_table(intern_bucket_count * 2u);
+		}
+		const size_t mask = intern_bucket_count - 1u;
+		size_t slot = static_cast<size_t>(HashDescriptorValue(candidate)) & mask;
+		for (;;) {
+			const uint32_t existing = intern_buckets[slot];
+			if (existing == UINT32_MAX) {
+				if (descriptors.size() >= maximum_resources) return false;
+				const uint32_t rel = static_cast<uint32_t>(descriptors.size() - children_begin);
+				descriptors.push_back(candidate);
+				auto child = root_resource;
+				child.indirect_root = resource_index;
+				specializations.push_back(child);
+				intern_buckets[slot] = rel;
+				ordinal = rel + 1u;
+				return true;
+			}
+			if (descriptors[children_begin + existing] == candidate) {
+				ordinal = existing + 1u;
+				return true;
+			}
+			slot = (slot + 1u) & mask;
+		}
 	};
 	uint64_t table_base = 0;
 	uint64_t table_size = UINT64_MAX; // Scalar addresses have no buffer descriptor bounds.
@@ -737,7 +893,12 @@ bool MaterializeIndirectDescriptor(const ResourcePlan&                         p
 				auto& root = specializations[resource_index];
 				root.indirect_root = resource_index;
 				root.indirect_mapping_offset = static_cast<uint32_t>(mapping_offset);
+				root.indirect_directory_slot = directory_slot;
 				root.indirect_search_iterations = 0u;
+				if (directory_slot != NoIndirectDirectorySlot &&
+				    directory_slot < snapshot.flattened_srt.size()) {
+					snapshot.flattened_srt[directory_slot] = root.indirect_mapping_offset;
+				}
 			}
 			return true;
 		}
@@ -803,7 +964,12 @@ bool MaterializeIndirectDescriptor(const ResourcePlan&                         p
 		auto& root                      = specializations[resource_index];
 		root.indirect_root              = resource_index;
 		root.indirect_mapping_offset = static_cast<uint32_t>(mapping_offset);
+		root.indirect_directory_slot = directory_slot;
 		root.indirect_search_iterations = std::bit_width(key_count);
+		if (directory_slot != NoIndirectDirectorySlot &&
+		    directory_slot < snapshot.flattened_srt.size()) {
+			snapshot.flattened_srt[directory_slot] = root.indirect_mapping_offset;
+		}
 	}
 	return true;
 }
@@ -893,67 +1059,50 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 		}
 		image.dimension = descriptor_dimension;
 		image.cube      = DescriptorIsCube(descriptor);
-		const auto format =
-		    static_cast<Prospero::BufferFormat>((descriptor.dwords[1] >> 20u) & 0x1ffu);
-		if (base.atomic &&
-		    (base.atomic64 ? format != Prospero::BufferFormat::k32_32UInt
-		                   : format != Prospero::BufferFormat::k32UInt &&
-		                         format != Prospero::BufferFormat::k32SInt &&
-		                         format != Prospero::BufferFormat::k32Float)) {
-			return SpecializationFail(
-			    fmt::format("atomic image descriptor {} uses unsupported format {}", i,
-			                static_cast<uint32_t>(format)));
-		}
-		const bool storage      = base.resource_class == ImageResourceClass::Storage;
-		image.fmask             = Prospero::IsFmaskTextureFormat(format);
-		if (image.fmask) {
-			if (storage || base.depth_compare ||
-			    image.indirect_root != ImageResource::NoIndirectImage ||
-			    std::ranges::any_of(program.info.sampled_pairs,
-			                        [&](const auto& pair) { return pair.image == i; })) {
-				return SpecializationFail("FMASK requires a direct image load");
-			}
-		}
-		image.conversion_format = ImageConversionFormat(format);
+		const bool storage        = base.resource_class == ImageResourceClass::Storage;
+		const auto traits         = ClassifyImageFormat(base, descriptor);
+		const auto format         = traits.format;
+		const bool indirect_image = image.indirect_root != ImageResource::NoIndirectImage;
+		const bool sampled_pair   = std::ranges::any_of(
+		    program.info.sampled_pairs, [&](const auto& pair) { return pair.image == i; });
+		image.fmask             = traits.fmask;
+		image.conversion_format = traits.conversion_format;
 		if (storage || image.conversion_format != Prospero::BufferFormat::kInvalid) {
 			image.shader_swizzle = DescriptorImageSwizzle(descriptor);
 		}
-		const auto raw_sint_format = RawSignedStorageFormat(base, format);
-		const bool raw_sint_storage = raw_sint_format != Prospero::BufferFormat::kInvalid;
-		if (raw_sint_format == Prospero::BufferFormat::k16UInt) image.conversion_format = format;
-		image.numeric_class = Prospero::SampledTextureNumericClass(
-		    Prospero::RemapTextureFormat(format));
-		if (!storage && format == Prospero::BufferFormat::k11_11_10UNorm) {
-			if (image.indirect_root != ImageResource::NoIndirectImage) {
-				return SpecializationFail("packed UNorm sampling requires a direct image");
+		image.numeric_class = traits.numeric_class;
+		const auto reject   = ValidateImageDescriptorFormat(
+		    base, traits, image.dimension, image.cube, indirect_image, sampled_pair);
+		if (reject == ImageFormatRejectReason::None) {
+			if (!storage && format == Prospero::BufferFormat::k11_11_10UNorm &&
+			    sampled_pair && !ValidatePackedUnormSampling(program, snapshot, i)) {
+				return false;
 			}
-			if (std::ranges::any_of(program.info.sampled_pairs,
-			                       [&](const auto& pair) { return pair.image == i; }) &&
-			    !ValidatePackedUnormSampling(program, snapshot, i)) return false;
+			if (storage && (traits.raw_sint_storage || base.atomic || Prospero::IsBc5Format(format))) {
+				image.numeric_class = Prospero::TextureNumericClass::Uint;
+			}
+			continue;
 		}
-		if (storage) {
-			if ((!raw_sint_storage && image.numeric_class == Prospero::TextureNumericClass::Sint) ||
-			    image.numeric_class == Prospero::TextureNumericClass::Unsupported) {
+		switch (reject) {
+			case ImageFormatRejectReason::None:
+			case ImageFormatRejectReason::SampledUnsupported: break;
+			case ImageFormatRejectReason::AtomicFormat:
+				return SpecializationFail(
+				    fmt::format("atomic image descriptor {} uses unsupported format {}", i,
+				                static_cast<uint32_t>(format)));
+			case ImageFormatRejectReason::FmaskIndirectOrSampled:
+				return SpecializationFail("FMASK requires a direct image load");
+			case ImageFormatRejectReason::PackedUnormIndirect:
+				return SpecializationFail("packed UNorm sampling requires a direct image");
+			case ImageFormatRejectReason::StorageUnsupported:
 				return SpecializationFail(
 				    fmt::format("storage image descriptor {} uses unsupported format {}", i,
 				                static_cast<uint32_t>(format)));
-			}
-			if (raw_sint_storage || base.atomic) {
-				image.numeric_class = Prospero::TextureNumericClass::Uint;
-			}
-			if (Prospero::IsBc5Format(format)) {
-				if (!base.written || base.read || base.atomic ||
-				    image.numeric_class != Prospero::TextureNumericClass::Float ||
-				    image.dimension != Decoder::ImageDimension::Dim2D || image.cube ||
-				    base.mip_mode == ImageMipMode::Dynamic) {
-					return SpecializationFail(
-					    "BC5 storage requires a write-only 2D image with a static mip");
-				}
-				image.numeric_class = Prospero::TextureNumericClass::Uint;
-			}
-		} else if (image.numeric_class == Prospero::TextureNumericClass::Unsupported ||
-		           (base.depth_compare &&
-		            image.numeric_class != Prospero::TextureNumericClass::Float)) {
+			case ImageFormatRejectReason::Bc5StorageRequirements:
+				return SpecializationFail(
+				    "BC5 storage requires a write-only 2D image with a static mip");
+		}
+		{
 			auto message = fmt::format(
 			    "sampled image descriptor {} uses unsupported format {}: root={} source={} "
 			    "first_use_pc={:#x} r128={} words={:08x},{:08x},{:08x},{:08x},"
@@ -1404,6 +1553,28 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	for (const auto& read: program.srt_reads) {
 		plan.srt_reads.push_back({Clone(read.value), read.flat_offset});
 	}
+	uint32_t next_directory_slot = static_cast<uint32_t>(plan.srt_reads.size());
+	for (auto& buffer: plan.info.buffers) {
+		const auto* source = Source(plan, buffer.source);
+		if (source != nullptr && source->indirect_descriptor.has_value()) {
+			buffer.indirect_directory_slot = next_directory_slot++;
+		}
+	}
+	for (auto& image: plan.info.images) {
+		const auto* source = Source(plan, image.source);
+		if (source != nullptr && source->indirect_descriptor.has_value()) {
+			image.indirect_directory_slot = next_directory_slot++;
+		}
+	}
+	for (auto& sampler: plan.info.samplers) {
+		const auto* source = Source(plan, sampler.source);
+		if (source != nullptr && source->indirect_descriptor.has_value() &&
+		    source->indirect_descriptor->sources.empty()) {
+			sampler.indirect_directory_slot = next_directory_slot++;
+		}
+	}
+	plan.indirect_directory_count =
+	    next_directory_slot - static_cast<uint32_t>(plan.srt_reads.size());
 	// Retain integer control expressions with opaque varying leaves. Their identities
 	// matter when an EXEC factor also guards a selected value; never clone float work.
 	bool capture_control_reads = false;
@@ -1552,6 +1723,8 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 		return SpecializationFail(fmt::format("SRT refresh complete={} reads={} user_data={}",
 		    program.srt_plan_complete, program.srt_reads.size(), runtime.user_data.size()));
 	}
+	snapshot.flattened_srt.resize(
+	    program.srt_reads.size() + program.indirect_directory_count, 0u);
 	const auto active = std::span<const uint8_t>(program.active_sources);
 	std::array<uint32_t, 3> workgroup_counts {};
 	if (runtime.indirect_args_address != 0u) {
@@ -1614,9 +1787,9 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 				snapshot.buffers[i] = {.dword_count = 4u};
 				if (active.empty() || active[base.source]) {
 					if (!MaterializeIndirectDescriptor(
-					        program, base.source, i, 4u, 4u, observed, clean, snapshot,
-					        snapshot.buffers, specialization.buffers, UINT32_MAX,
-					        [&](DescriptorValue& value, bool broad_heap) {
+					        program, base.source, i, 4u, 4u, base.indirect_directory_slot,
+					        observed, clean, snapshot, snapshot.buffers, specialization.buffers,
+					        UINT32_MAX, [&](DescriptorValue& value, bool broad_heap) {
 						        return NormalizeIndirectBuffer(
 						            value, source->indirect_descriptor->indexed, base, broad_heap);
 					        }))
@@ -1678,11 +1851,12 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 			const auto& indirect = *source->indirect_descriptor;
 			const bool bounded_table = IsBoundedDescriptorTable(program, indirect);
 			if (!MaterializeIndirectDescriptor(
-			        program, image.source, i, 8u, image.r128 ? 4u : 8u, observed, clean, snapshot, snapshot.images,
+			        program, image.source, i, 8u, image.r128 ? 4u : 8u,
+			        image.indirect_directory_slot, observed, clean, snapshot, snapshot.images,
 			        specialization.images, UINT32_MAX, [&](DescriptorValue& value, bool) {
 				        // A broad heap also contains resources for other typed image operations.
 				        if (NullImageDescriptor(value) || !ValidImageDescriptor(value, image.r128) ||
-				            (bounded_table && DescriptorDimension(value, image.dimension) != image.dimension))
+				            (bounded_table && !BoundedImageDescriptorCompatible(image, value)))
 					        value.dwords.fill(0u);
 				        return true;
 			        })) {
@@ -1711,7 +1885,8 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 			if (indirect != nullptr && indirect->sources.empty()) {
 				snapshot.samplers[i] = {.dword_count = 4u};
 				if ((active.empty() || active[source]) && !MaterializeIndirectDescriptor(
-				        program, source, i, 4u, 4u, observed, clean, snapshot, snapshot.samplers,
+				        program, source, i, 4u, 4u, program.info.samplers[i].indirect_directory_slot,
+				        observed, clean, snapshot, snapshot.samplers,
 				        specialization.samplers, ShaderInfo::MaxSamplers,
 				        [](DescriptorValue&, bool) { return true; }))
 					return resource_failed("sampler", i, source, snapshot.samplers.size(), ShaderInfo::MaxSamplers);
@@ -1836,6 +2011,7 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 		buffer.descriptor_swizzle         = source.descriptor_swizzle;
 		buffer.indirect_root              = source.indirect_root;
 		buffer.indirect_mapping_offset    = source.indirect_mapping_offset;
+		buffer.indirect_directory_slot    = source.indirect_directory_slot;
 		buffer.indirect_search_iterations = source.indirect_search_iterations;
 		buffer.indirect_resources.clear();
 	}
@@ -1863,6 +2039,7 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 		image.shader_swizzle             = source.shader_swizzle;
 		image.indirect_root              = source.indirect_root;
 		image.indirect_mapping_offset    = source.indirect_mapping_offset;
+		image.indirect_directory_slot    = source.indirect_directory_slot;
 		image.indirect_search_iterations = source.indirect_search_iterations;
 		image.cube                       = source.cube;
 		image.indirect_packed_bindings   = source.indirect_packed_bindings;
@@ -1889,6 +2066,7 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 		}
 		samplers[index].indirect_root = source.indirect_root;
 		samplers[index].indirect_mapping_offset = source.indirect_mapping_offset;
+		samplers[index].indirect_directory_slot = source.indirect_directory_slot;
 		samplers[index].indirect_search_iterations = source.indirect_search_iterations;
 	}
 	for (uint32_t index = 0; index < samplers.size(); ++index) {

@@ -9,13 +9,13 @@
 namespace UpdateRelease {
 
 inline const QString LATEST_URL =
-    QStringLiteral("https://api.github.com/repos/Coder787-source/KytyPlus/releases/latest");
+    QStringLiteral("https://api.github.com/repos/c0ncerta/kyty-mac/releases/latest");
 inline const QString TAG_URL =
-    QStringLiteral("https://api.github.com/repos/Coder787-source/KytyPlus/releases/tags/%1");
+    QStringLiteral("https://api.github.com/repos/c0ncerta/kyty-mac/releases/tags/%1");
 inline const QString PAGE_URL =
-    QStringLiteral("https://github.com/Coder787-source/KytyPlus/releases/tag/%1");
+    QStringLiteral("https://github.com/c0ncerta/kyty-mac/releases/tag/%1");
 inline const QString DOWNLOAD_URL =
-    QStringLiteral("https://github.com/Coder787-source/KytyPlus/releases/download/%1/%2");
+    QStringLiteral("https://github.com/c0ncerta/kyty-mac/releases/download/%1/%2");
 
 struct Info {
 	QString    tag;

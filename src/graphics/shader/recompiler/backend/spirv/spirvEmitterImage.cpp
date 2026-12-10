@@ -807,8 +807,8 @@ auto EmitImageAccess(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t resul
 		const auto root_binding = IR::ImageBindingIndex(*IR::DescriptorBindingForImage(image));
 		const uint32_t default_packed = (root_binding << 24u) | image.descriptor_index;
 		const auto packed = EmitIndirectResourceIndex(
-		    state, key, image.indirect_mapping_offset, image.indirect_search_iterations,
-		    default_packed);
+		    state, key, image.indirect_mapping_offset, image.indirect_directory_slot,
+		    image.indirect_search_iterations, default_packed);
 		const auto binding_index = Binary(state, spv::OpShiftRightLogical, TypeU32(state),
 		                                  packed, ConstantU32(state, 24u));
 		const auto slot = Binary(state, spv::OpBitwiseAnd, TypeU32(state), packed,
@@ -842,7 +842,8 @@ auto EmitImageAccess(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t resul
 		                       [&](uint32_t g) { return emit(groups[g].resource, slot); });
 	}
 	const auto selected = EmitIndirectResourceIndex(
-	    state, key, image.indirect_mapping_offset, image.indirect_search_iterations, 0u);
+	    state, key, image.indirect_mapping_offset, image.indirect_directory_slot,
+	    image.indirect_search_iterations, 0u);
 	struct ImageRun {
 		uint32_t first;
 		uint32_t count;
@@ -1043,6 +1044,7 @@ std::array<ImageSampler, 2> LoadImageSamplers(ValueEmitContext& ctx, const IR::I
 			if (samplers[index].indirect_root != IR::SamplerResource::NoIndirectSampler)
 				selected = EmitIndirectResourceIndex(state, selected,
 				    samplers[index].indirect_mapping_offset,
+				    samplers[index].indirect_directory_slot,
 				    samplers[index].indirect_search_iterations, 0u);
 			array_index = EmitIndexSwitch(
 			    state, selected, static_cast<uint32_t>(candidates.size()),

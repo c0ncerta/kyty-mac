@@ -8,6 +8,14 @@ namespace Libs::Graphics::ShaderRecompiler::IR {
 // Canonical module-affecting resource state. Runtime addresses and descriptor payloads remain in
 // ResourceSnapshot and therefore do not create shader permutations.
 struct ResourceSpecialization {
+	static constexpr bool SameIndirectMapping(uint32_t lhs_offset, uint32_t lhs_slot,
+	                                          uint32_t rhs_offset, uint32_t rhs_slot) {
+		if (lhs_slot != NoIndirectDirectorySlot && rhs_slot != NoIndirectDirectorySlot) {
+			return lhs_slot == rhs_slot;
+		}
+		return lhs_slot == rhs_slot && lhs_offset == rhs_offset;
+	}
+
 	struct Buffer {
 		uint32_t               packed_stride                   = 0;
 		Prospero::BufferFormat descriptor_format               = Prospero::BufferFormat::kInvalid;
@@ -16,8 +24,19 @@ struct ResourceSpecialization {
 		bool                   scalar_empty                    = false;
 		uint32_t               indirect_root                   = BufferResource::NoIndirectBuffer;
 		uint32_t               indirect_mapping_offset         = 0;
+		uint32_t               indirect_directory_slot         = NoIndirectDirectorySlot;
 		uint32_t               indirect_search_iterations      = 0;
-		bool                   operator==(const Buffer&) const = default;
+		bool                   operator==(const Buffer& other) const {
+			return packed_stride == other.packed_stride &&
+			       descriptor_format == other.descriptor_format &&
+			       descriptor_swizzle == other.descriptor_swizzle &&
+			       zero_stride_oob == other.zero_stride_oob &&
+			       scalar_empty == other.scalar_empty &&
+			       indirect_root == other.indirect_root &&
+			       SameIndirectMapping(indirect_mapping_offset, indirect_directory_slot,
+			                           other.indirect_mapping_offset, other.indirect_directory_slot) &&
+			       indirect_search_iterations == other.indirect_search_iterations;
+		}
 	};
 
 	struct Image {
@@ -28,18 +47,38 @@ struct ResourceSpecialization {
 		uint32_t                      shader_swizzle             = ShaderImageIdentitySwizzle;
 		uint32_t                      indirect_root              = ImageResource::NoIndirectImage;
 		uint32_t                      indirect_mapping_offset    = 0;
+		uint32_t                      indirect_directory_slot    = NoIndirectDirectorySlot;
 		uint32_t                      indirect_search_iterations = 0;
 		bool                          cube                       = false;
 		bool                          fmask                      = false;
 		bool                          indirect_packed_bindings   = false;
-		bool                          operator==(const Image&) const = default;
+		bool                          operator==(const Image& other) const {
+			return numeric_class == other.numeric_class &&
+			       dimension == other.dimension &&
+			       mip_count == other.mip_count &&
+			       conversion_format == other.conversion_format &&
+			       shader_swizzle == other.shader_swizzle &&
+			       indirect_root == other.indirect_root &&
+			       SameIndirectMapping(indirect_mapping_offset, indirect_directory_slot,
+			                           other.indirect_mapping_offset, other.indirect_directory_slot) &&
+			       indirect_search_iterations == other.indirect_search_iterations &&
+			       cube == other.cube &&
+			       fmask == other.fmask &&
+			       indirect_packed_bindings == other.indirect_packed_bindings;
+		}
 	};
 
 	struct Sampler {
 		uint32_t indirect_root = SamplerResource::NoIndirectSampler;
 		uint32_t indirect_mapping_offset = 0;
+		uint32_t indirect_directory_slot = NoIndirectDirectorySlot;
 		uint32_t indirect_search_iterations = 0;
-		bool operator==(const Sampler&) const = default;
+		bool operator==(const Sampler& other) const {
+			return indirect_root == other.indirect_root &&
+			       SameIndirectMapping(indirect_mapping_offset, indirect_directory_slot,
+			                           other.indirect_mapping_offset, other.indirect_directory_slot) &&
+			       indirect_search_iterations == other.indirect_search_iterations;
+		}
 	};
 
 	std::vector<Buffer> buffers;

@@ -11,7 +11,6 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
-#include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -35,7 +34,7 @@
 #include <QVBoxLayout>
 #include <QtAlgorithms>
 
-#if QT_CONFIG(vulkan)
+#if !defined(__APPLE__) && QT_CONFIG(vulkan)
 #include <QVulkanInstance>
 #include <QVulkanWindow>
 #endif
@@ -247,23 +246,15 @@ void ConfigurationEditDialog::Init(const Configuration& info) {
 	ListInit(m_ui->comboBox_present_mode, info.present_mode);
 	m_ui->comboBox_gpu->clear();
 	m_ui->comboBox_gpu->addItem(tr("Auto"));
-	// Keep Auto when Qt is built without Vulkan support.
-#if QT_CONFIG(vulkan)
+	// The macOS renderer uses Metal's default device. Do not load Vulkan or
+	// MoltenVK just to populate a selector which Metal does not consume.
 #if defined(__APPLE__)
-	if (!qEnvironmentVariableIsSet("QT_VULKAN_LIB")) {
-		const auto base    = QCoreApplication::applicationDirPath();
-		auto       library = base + "/libMoltenVK.dylib";
-		if (!QFileInfo::exists(library)) {
-			library = base + "/../Frameworks/libMoltenVK.dylib";
-		}
-		if (QFileInfo::exists(library)) {
-			qputenv("QT_VULKAN_LIB", library.toUtf8());
-		}
-	}
-#endif
+	m_ui->comboBox_gpu->setEnabled(false);
+	m_ui->comboBox_gpu->setToolTip(tr("Metal automatically selects the default device on macOS."));
+#elif QT_CONFIG(vulkan)
 	QVulkanInstance instance;
 	instance.setApiVersion(QVersionNumber(1, 3, 0));
-#if !defined(__APPLE__) && QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
 	instance.setFlags(QVulkanInstance::NoPortabilityDrivers);
 #endif
 	if (instance.create()) {
@@ -496,7 +487,9 @@ static void UpdateInfo(Configuration& info, Ui::ConfigurationEditDialog& ui, boo
 	    TextToEnum<Configuration::Resolution>(ui.comboBox_screen_resolution->currentText());
 	info.present_mode =
 	    TextToEnum<Configuration::PresentMode>(ui.comboBox_present_mode->currentText());
+#if !defined(__APPLE__)
 	info.gpu_index                 = ui.comboBox_gpu->currentIndex() - 1;
+#endif
 	info.fullscreen_enabled        = ui.checkBox_fullscreen->isChecked();
 	info.hdr_enabled               = ui.checkBox_hdr->isChecked();
 	info.hide_cursor_enabled       = ui.checkBox_hide_cursor->isChecked();

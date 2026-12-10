@@ -1,4 +1,7 @@
 #include "common/common.h"
+#include "common/archive.h"
+#include "common/file.h"
+#include "common/readOnlyFileSystem.h"
 #include "common/logging/log.h"
 #include <magic_enum.hpp>
 #include "common/stringUtils.h"
@@ -16,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -566,16 +570,29 @@ public:
 		}
 	}
 	bool Init(const std::string& path) {
-		if (file.open == nullptr || file.close == nullptr || file.read_offset == nullptr ||
-		    file.size == nullptr) {
+		if (ctx != nullptr || opened || native_file != nullptr) {
 			return false;
 		}
-		if (file.open(file.object_pointer, path.c_str()) < 0) {
-			return false;
+		const bool has_callback = file.open || file.close || file.read_offset || file.size;
+		if (has_callback) {
+			if (!file.open || !file.close || !file.read_offset || !file.size ||
+			    file.open(file.object_pointer, path.c_str()) < 0) {
+				return false;
+			}
+			opened = true;
+			size   = file.size(file.object_pointer);
+		} else {
+			auto real = LibKernel::FileSystem::GetRealFilename(path);
+			if (real.empty()) {
+				return false;
+			}
+			native_file = std::make_unique<Common::File>();
+			if (!native_file->Open(real, Common::File::Mode::Read)) {
+				return false;
+			}
+			size = native_file->Size();
 		}
-		opened = true;
-		size   = file.size(file.object_pointer);
-		if (size == 0) {
+		if (size == 0 || size > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
 			return false;
 		}
 		auto* buf = static_cast<uint8_t*>(av_malloc(4096));
@@ -583,6 +600,9 @@ public:
 			return false;
 		}
 		ctx = avio_alloc_context(buf, 4096, 0, this, Read, nullptr, Seek);
+		if (ctx == nullptr) {
+			av_free(buf);
+		}
 		return ctx != nullptr;
 	}
 	AVIOContext* Context() const { return ctx; }
@@ -593,32 +613,48 @@ private:
 		if (s->pos >= s->size) {
 			return AVERROR_EOF;
 		}
+		if (len <= 0) {
+			return AVERROR(EINVAL);
+		}
 		len = static_cast<int>(std::min<uint64_t>(len, s->size - s->pos));
-		auto r =
-		    s->file.read_offset(s->file.object_pointer, buf, s->pos, static_cast<uint32_t>(len));
-		if (r <= 0) {
-			return r == 0 ? AVERROR_EOF : r;
+		int r = 0;
+		if (s->native_file) {
+			if (s->native_file->IsInvalid() || !s->native_file->Seek(s->pos)) {
+				return AVERROR(EIO);
+			}
+			uint32_t count = 0;
+			s->native_file->Read(buf, static_cast<uint32_t>(len), &count);
+			r = static_cast<int>(count);
+		} else {
+			r = s->file.read_offset(s->file.object_pointer, buf, s->pos, static_cast<uint32_t>(len));
+		}
+		if (r <= 0 || r > len) {
+			return r < 0 ? r : AVERROR(EIO);
 		}
 		s->pos += static_cast<uint64_t>(r);
 		return r;
 	}
 	static int64_t Seek(void* opaque, int64_t off, int whence) {
 		auto* s = static_cast<FileStreamer*>(opaque);
-		if ((whence & AVSEEK_SIZE) != 0) {
+		whence &= ~AVSEEK_FORCE;
+		if (whence == AVSEEK_SIZE) {
 			return static_cast<int64_t>(s->size);
 		}
-		int64_t p = whence == SEEK_SET
-		                ? off
-		                : (whence == SEEK_CUR
-		                       ? static_cast<int64_t>(s->pos) + off
-		                       : (whence == SEEK_END ? static_cast<int64_t>(s->size) + off : -1));
-		if (p < 0) {
-			return -1;
+		int64_t base = 0;
+		switch (whence) {
+			case SEEK_SET: break;
+			case SEEK_CUR: base = static_cast<int64_t>(s->pos); break;
+			case SEEK_END: base = static_cast<int64_t>(s->size); break;
+			default: return AVERROR(EINVAL);
 		}
-		p      = std::min<int64_t>(p, static_cast<int64_t>(s->size));
+		if (off < -base || off > std::numeric_limits<int64_t>::max() - base) {
+			return AVERROR(EINVAL);
+		}
+		const auto p = base + off;
 		s->pos = static_cast<uint64_t>(p);
 		return p;
 	}
+	std::unique_ptr<Common::File> native_file;
 	AvPlayerFileReplacement file;
 	bool                    opened = false;
 	uint64_t                pos    = 0;
@@ -662,7 +698,10 @@ public:
 			return static_cast<Source*>(opaque)->interrupt_io.load() ? 1 : 0;
 		};
 		raw->interrupt_callback.opaque = this;
-		if (file.open != nullptr) {
+		const auto real = file.open ? std::filesystem::path{} : LibKernel::FileSystem::GetRealFilename(path);
+		std::string relative;
+		if (file.open != nullptr || Common::IsArchivePath(real) ||
+		    Common::FindReadOnlyFileSystem(real, relative)) {
 			streamer = std::make_unique<FileStreamer>(file);
 			if (!streamer->Init(path)) {
 				LOGF("\t AvPlayer file callback could not open: %s\n", path.c_str());
@@ -675,7 +714,6 @@ public:
 				return AVPLAYER_ERROR_OPERATION_FAILED;
 			}
 		} else {
-			auto real     = LibKernel::FileSystem::GetRealFilename(std::string(path.c_str()));
 			auto real_str = Common::PathToString(real);
 			if (auto rc = avformat_open_input(&raw, real_str.c_str(), nullptr, nullptr); rc < 0) {
 				LOGF("\t avformat_open_input failed: %s path=%s\n", fferr(rc).c_str(),

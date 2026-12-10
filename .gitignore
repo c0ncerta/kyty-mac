@@ -34,3 +34,64 @@ dualsense_trigger_test.*
 /tests/naps/bin/
 /tests/naps/obj/
 _PipelineCache/
+
+# macOS / CMake local build products
+.DS_Store
+/build-*/
+/cmake-build-*/
+/out/
+/.cache/
+CMakeUserPresets.json
+compile_commands.json
+*.dSYM/
+*.app/
+*.dmg
+
+# Local package images, guest executables, firmware and proprietary payloads.
+# Authored test fixtures should be source-generated, not copied from a title.
+*.pkg
+*.pup
+!3rdparty/zlib/amiga/Makefile.pup
+*.iso
+*.naps
+*.self
+*.sprx
+*.elf
+eboot.bin
+sce_sys/
+sce_module/
+
+# Compute captures include shader code and guest / host memory snapshots.
+# Ignore both binary captures and their generated manifests at every depth.
+*.kcsd
+dispatch_*.json
+*.mslabi
+*.metal_archive
+*.metal_archive.meta
+*.spv
+*.metallib
+*.air
+*.dmp
+*.dump
+*.core
+/capture*/
+/captures/
+/dumps/
+/game-run/
+/games/
+/savedata/
+/user-data/
+_SaveData/
+_Shaders/
+_Buffers/
+_Screenshots/
+_PipelineCache/
+
+# Credentials and personal signing materials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx

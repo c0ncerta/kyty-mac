@@ -1,5 +1,7 @@
 # Latest package, launcher and graphics changes
 
+> **Historical note:** inherited development record. Its observations and targets have not been revalidated on the current macOS Metal branch; see [current compatibility](../COMPATIBILITY.md).
+
 This development snapshot combines local changes with the current upstream main branch. It is not a new compatibility rating or a promise of gameplay performance.
 
 ## Included

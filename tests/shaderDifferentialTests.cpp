@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
@@ -104,7 +105,17 @@ inline void EmitDs(std::vector<uint32_t>& code, uint32_t op, uint32_t vdst, uint
 	code.push_back(w1);
 }
 
-void EmitVop1Sdwa(std::vector<uint32_t>& code, uint32_t op, uint32_t vdst, uint32_t src0_raw,
+inline void EmitSmem(std::vector<uint32_t>& code, uint32_t opcode, uint32_t dst,
+                     uint32_t sbase_sgpr_pair, uint32_t soffset = 125u, int32_t offset = 0) {
+	const uint32_t w0 = (0x3du << 26u) | ((opcode & 0xffu) << 18u) | ((dst & 0x7fu) << 6u) |
+	                    ((sbase_sgpr_pair / 2u) & 0x3fu);
+	const uint32_t w1 = ((soffset & 0x7fu) << 25u) |
+	                    (static_cast<uint32_t>(offset) & 0x1fffffu);
+	code.push_back(w0);
+	code.push_back(w1);
+}
+
+inline void EmitVop1Sdwa(std::vector<uint32_t>& code, uint32_t op, uint32_t vdst, uint32_t src0_raw,
                   uint32_t dst_sel, uint32_t dst_u, uint32_t src0_sel, bool src0_sext,
                   uint32_t s0 = 0) {
 	code.push_back(0x7e000000u | ((vdst & 0xffu) << 17u) | ((op & 0xffu) << 9u) | 0xf9u);
@@ -695,6 +706,25 @@ BufferDiffSummary ClassifyBufferDiff(std::span<const uint8_t> expected,
 		summary.kind = BufferDiffKind::SemanticDivergence;
 	}
 	return summary;
+}
+
+bool TestBufferDiffClassifier() {
+	const std::array<uint8_t, 4> positive_qnan {0x00, 0x00, 0xc0, 0x7f};
+	const std::array<uint8_t, 4> negative_qnan {0x00, 0x00, 0xc0, 0xff};
+	const std::array<uint8_t, 4> different_payload {0x01, 0x00, 0xc0, 0xff};
+	const std::array<uint8_t, 4> integer {0x01, 0x00, 0x00, 0x00};
+	const auto truncated = std::span<const uint8_t>(positive_qnan).first(3);
+	const bool ok =
+	    ClassifyBufferDiff(positive_qnan, positive_qnan).kind == BufferDiffKind::ExactMatch &&
+	    ClassifyBufferDiff(positive_qnan, negative_qnan).kind ==
+	        BufferDiffKind::CanonicalQuietNaNSignOnly &&
+	    ClassifyBufferDiff(positive_qnan, different_payload).kind ==
+	        BufferDiffKind::SemanticDivergence &&
+	    ClassifyBufferDiff(positive_qnan, integer).kind == BufferDiffKind::SemanticDivergence &&
+	    ClassifyBufferDiff(positive_qnan, truncated).kind == BufferDiffKind::SemanticDivergence;
+	std::printf("[%s] BufferDiffClassifier (exact, quiet-NaN sign, payload, truncation)\n",
+	            ok ? "PASS" : "FAIL");
+	return ok;
 }
 
 size_t CountDownstreamCaptureReaders(std::span<const CapturedComputeDispatch> downstream,
@@ -1700,6 +1730,263 @@ bool TestVopcF16And16BitSdwaCompares(MetalBackend& backend) {
 	return RunDifferentialSynthetic(backend, "Synthetic_VOPC_F16_U16_SDWA", cap, opts, mtl_inputs);
 }
 
+bool TestIndirectDirectorySlotSpirvAndMetalStability(MetalBackend& backend) {
+	// Proves that two bounded indirect descriptor tables (table0, table1) emit bit-identical
+	// SPIR-V regardless of how many entries table0 populates (within the same quantized bucket),
+	// and that executing the cached SPIR-V on Metal with the updated flattened_srt directory
+	// writes to table0[t0_key] and table1[t1_key] accurately, matching the RDNA2 interpreter.
+	// user_data:
+	//   s[0:3]  = table0 descriptor array V# (Stride=16, NumRecords=N0)
+	//   s[4:7]  = table1 descriptor array V# (Stride=16, NumRecords=4)
+	//   s[8:11] = keys buffer V# (2 dwords: t0_key_index, t1_key_index)
+	std::vector<uint32_t> code;
+	code.push_back(Enc::Vop2(0x1au, 10, Enc::InlineInt(2), 0));                     // V_LSHLREV_B32 v10, 2, v0
+	Enc::EmitMubuf(code, 0x0cu, 1, 10, 8, Enc::InlineInt(0), 0u, false, true);      // BUFFER_LOAD_DWORD v1, v10, s[8:11], 0 offen
+	Enc::EmitMubuf(code, 0x0cu, 2, 10, 8, Enc::InlineInt(0), 4u, false, true);      // BUFFER_LOAD_DWORD v2, v10, s[8:11], 4 offen
+	code.push_back(Enc::Sopp(0x0cu, 0));                                            // S_WAITCNT 0
+	code.push_back(Enc::Vop1(0x02u, 20, Enc::Vgpr(1)));                             // V_READFIRSTLANE_B32 s20, v1
+	code.push_back(Enc::Vop1(0x02u, 21, Enc::Vgpr(2)));                             // V_READFIRSTLANE_B32 s21, v2
+	code.push_back(Enc::Sop2(0x1eu, 20, 20, Enc::InlineInt(4)));                    // S_LSHL_B32 s20, s20, 4
+	code.push_back(Enc::Sop2(0x1eu, 21, 21, Enc::InlineInt(4)));                    // S_LSHL_B32 s21, s21, 4
+	Enc::EmitSmem(code, 0x0au, 24, 0, 20, 0);                                       // S_BUFFER_LOAD_DWORDX4 s[24:27], s[0:3], s20
+	Enc::EmitSmem(code, 0x0au, 28, 4, 21, 0);                                       // S_BUFFER_LOAD_DWORDX4 s[28:31], s[4:7], s21
+	code.push_back(Enc::Sopp(0x0cu, 0));                                            // S_WAITCNT 0
+	code.push_back(Enc::Vop2(0x25u, 3, 20, 0));                                     // V_ADD_NC_U32 v3, s20, v0
+	code.push_back(Enc::Vop2(0x25u, 4, 21, 0));                                     // V_ADD_NC_U32 v4, s21, v0
+	Enc::EmitMubuf(code, 0x1cu, 3, 0, 24, Enc::InlineInt(0), 0u, true, false);      // BUFFER_STORE_DWORD v3, v0, s[24:27], 0 idxen
+	Enc::EmitMubuf(code, 0x1cu, 4, 0, 28, Enc::InlineInt(0), 0u, true, false);      // BUFFER_STORE_DWORD v4, v0, s[28:31], 0 idxen
+	code.push_back(Enc::Sopp(0x01u, 0));                                            // S_ENDPGM
+
+	constexpr uint64_t t0_addr    = 0x0000100000080000ull;
+	constexpr uint64_t t1_addr    = 0x0000100000090000ull;
+	constexpr uint64_t key_addr   = 0x00001000000b0000ull;
+	constexpr uint64_t data0_base = 0x0000100000100000ull;
+	constexpr uint64_t data1_base = 0x0000100000200000ull;
+	constexpr uint32_t n_bytes    = 64u * 4u;
+
+	const auto make_indexed_buf_vsharp = [](uint64_t base48, uint32_t records, uint32_t stride) {
+		return Enc::MakeRawBufferVSharp(base48, records, stride);
+	};
+
+	const auto prepare_config = [&](uint32_t t0_count, uint32_t t0_key, uint32_t t1_key,
+	                                GuestMemoryView& mem, std::vector<uint32_t>& ud_store,
+	                                CompileOptions& opts, IR::ResourceSnapshot& snapshot,
+	                                IR::ResourceSpecialization& spec,
+	                                std::vector<std::vector<uint8_t>>& backing_storage,
+	                                std::vector<ReplayBufferInput>& mtl_inputs,
+	                                std::vector<uint32_t>& out_spirv,
+	                                std::vector<uint32_t>& out_push_dwords,
+	                                std::vector<uint32_t>& out_shader_data) -> bool {
+		mem = GuestMemoryView {};
+		backing_storage.clear();
+		const auto t0_vs  = make_indexed_buf_vsharp(t0_addr, t0_count, 16u);
+		const auto t1_vs  = make_indexed_buf_vsharp(t1_addr, 4u, 16u);
+		const auto key_vs = make_indexed_buf_vsharp(key_addr, n_bytes + 4u, 0u);
+
+		std::vector<uint8_t> t0_bytes(t0_count * 16u, 0u);
+		std::vector<uint8_t> t1_bytes(4u * 16u, 0u);
+		std::vector<uint8_t> key_bytes(n_bytes + 4u, 0u);
+		{
+			std::memcpy(key_bytes.data() + 0, &t0_key, 4u);
+			std::memcpy(key_bytes.data() + 4, &t1_key, 4u);
+		}
+		for (uint32_t u = 0; u < 4u; ++u) {
+			const uint64_t       da = data0_base + u * 0x1000ull;
+			std::vector<uint8_t> d(n_bytes, 0u);
+			mem.MapRange(da, d);
+		}
+		for (uint32_t i = 0; i < t0_count; ++i) {
+			const uint64_t da = data0_base + (i % 4u) * 0x1000ull;
+			const auto     vs = make_indexed_buf_vsharp(da, 64u, 4u);
+			std::memcpy(t0_bytes.data() + i * 16u, vs.data(), 16u);
+		}
+		for (uint32_t i = 0; i < 4u; ++i) {
+			const uint64_t da = data1_base + i * 0x1000ull;
+			const auto     vs = make_indexed_buf_vsharp(da, 64u, 4u);
+			std::memcpy(t1_bytes.data() + i * 16u, vs.data(), 16u);
+			std::vector<uint8_t> d(n_bytes, 0u);
+			mem.MapRange(da, d);
+		}
+		mem.MapRange(t0_addr, t0_bytes);
+		mem.MapRange(t1_addr, t1_bytes);
+		mem.MapRange(key_addr, key_bytes);
+
+		ShaderComputeInputInfo cs {};
+		cs.wave_size = 64u; cs.host_subgroup_size = 32u; cs.threads_num[0] = 64u;
+		cs.threads_num[1] = 1u; cs.threads_num[2] = 1u; cs.workgroup_register = 16;
+		cs.thread_ids_num = 1; cs.group_id[0] = true;
+
+		ud_store = {t0_vs[0], t0_vs[1], t0_vs[2], t0_vs[3],
+		            t1_vs[0], t1_vs[1], t1_vs[2], t1_vs[3],
+		            key_vs[0], key_vs[1], key_vs[2], key_vs[3]};
+		opts = CompileOptions {};
+		opts.stage = ShaderType::Compute; opts.wave_size = 64u;
+		opts.user_data = ud_store; opts.input_info.compute = &cs;
+
+		auto translated = TranslateProgram(code, opts);
+		auto plan       = IR::ExtractResourcePlan(translated.program);
+		if (plan.indirect_directory_count != 2u) {
+			std::fprintf(stderr,
+			             "[FAIL] Synthetic_IndirectDirectorySlot: expected indirect_directory_count=2, got %u\n",
+			             plan.indirect_directory_count);
+			return false;
+		}
+		struct ReaderCtx {
+			const GuestMemoryView* mem = nullptr;
+		} reader_ctx {&mem};
+		const auto read_mem = [](void* userdata, uint64_t address, std::span<uint32_t> values) -> bool {
+			const auto* ctx = static_cast<const ReaderCtx*>(userdata);
+			std::string dummy;
+			return ctx->mem->ReadBytes(address, values.data(), values.size_bytes(), &dummy);
+		};
+		const IR::SrtRuntime runtime {
+		    .user_data = opts.user_data, .shader_base = 0x0000000100000000ull,
+		    .read_memory = read_mem, .userdata = &reader_ctx, .read_specialization_memory = read_mem};
+		snapshot = IR::ResourceSnapshot {};
+		spec     = IR::ResourceSpecialization {};
+		if (!IR::MaterializeResources(plan, runtime, snapshot, spec)) {
+			return false;
+		}
+		auto compiled = CompileProgram(std::move(translated), opts, spec, 0u);
+		out_spirv     = compiled.spirv;
+
+		const auto& bindings = compiled.program.bindings;
+		out_shader_data.assign(bindings.ShaderDataDwords(), 0u);
+		for (size_t i = 0; i < compiled.program.info.user_data_registers.size(); ++i) {
+			const uint32_t reg = compiled.program.info.user_data_registers[i];
+			const uint32_t idx = reg - compiled.program.user_data_base;
+			if (idx < snapshot.user_data.size() && i < out_shader_data.size()) {
+				out_shader_data[i] = snapshot.user_data[idx];
+			}
+		}
+		out_push_dwords.assign(IR::PushData::DwordCount, 0u);
+		if (bindings.UsesPushData()) {
+			for (size_t i = 0; i < out_shader_data.size() &&
+			                   bindings.push_data_start_dword + i < out_push_dwords.size();
+			     ++i) {
+				out_push_dwords[bindings.push_data_start_dword + i] = out_shader_data[i];
+			}
+		}
+
+		mtl_inputs.clear();
+		backing_storage.reserve(compiled.program.info.buffers.size());
+		for (uint32_t idx = 0; idx < compiled.program.info.buffers.size(); ++idx) {
+			const auto& binfo = compiled.program.info.buffers[idx];
+			if (!binfo.live || binfo.descriptor_index == UINT32_MAX || idx >= snapshot.buffers.size()) {
+				continue;
+			}
+			const auto& d = snapshot.buffers[idx].dwords;
+			ShaderBufferResource sbr {};
+			std::copy_n(d.begin(), 4u, sbr.fields);
+			const uint64_t addr = sbr.Base48();
+			const uint64_t sz   = sbr.GetSize();
+			std::vector<uint8_t> bytes(static_cast<size_t>(sz), 0u);
+			std::string          dummy;
+			(void)mem.ReadBytes(addr, bytes.data(), bytes.size(), &dummy);
+			backing_storage.push_back(std::move(bytes));
+			mtl_inputs.push_back({binfo.descriptor_index, addr, 0u,
+			                      static_cast<uint32_t>(backing_storage.back().size()),
+			                      binfo.written, backing_storage.back()});
+		}
+		return true;
+	};
+
+	GuestMemoryView            mem1, mem2;
+	std::vector<uint32_t>      ud1, ud2;
+	CompileOptions             opts1 {}, opts2 {};
+	IR::ResourceSnapshot       snap1, snap2;
+	IR::ResourceSpecialization spec1, spec2;
+	std::vector<std::vector<uint8_t>> store1, store2;
+	std::vector<ReplayBufferInput>    in1, in2;
+	std::vector<uint32_t>             spv1, spv2, push1, push2, sdata1, sdata2;
+
+	// Grow table0's entry count (16 -> 128) pointing to the same 4 unique candidate descriptors;
+	// this shifts table1's indirect_mapping_offset by +112 dwords while keeping identical bindings.
+	if (!prepare_config(16u, 11u, 3u, mem1, ud1, opts1, snap1, spec1, store1, in1, spv1, push1, sdata1) ||
+	    !prepare_config(128u, 114u, 2u, mem2, ud2, opts2, snap2, spec2, store2, in2, spv2, push2, sdata2)) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: prepare_config failed\n");
+		return false;
+	}
+	if (spec1 != spec2) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: spec1 != spec2 after table0 resize\n");
+		return false;
+	}
+	// info.buffers: [0]=key_buf (direct), [1]=table0 (slot 0), [2]=table1 (slot 1)
+	if (spec2.buffers.size() <= 2u || spec1.buffers.size() <= 2u ||
+	    spec2.buffers[2].indirect_mapping_offset <= spec1.buffers[2].indirect_mapping_offset + 100u) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: table1 mapping offset did not shift (%u vs %u)\n",
+		             spec1.buffers.size() > 2 ? spec1.buffers[2].indirect_mapping_offset : 0u,
+		             spec2.buffers.size() > 2 ? spec2.buffers[2].indirect_mapping_offset : 0u);
+		return false;
+	}
+	if (spv1 != spv2) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: SPIR-V changed when table0 resized!\n");
+		return false;
+	}
+
+	// Execute spv1 with snapshot2's shifted flattened_srt and tables against RDNA2 interpreter on mem2!
+	CapturedComputeDispatch cap2 {};
+	cap2.wave_size = 64u; cap2.host_subgroup_size = 32u;
+	cap2.group_count[0] = 1u; cap2.local_size[0] = 64u;
+	cap2.code = code;
+	cap2.user_data = ud2;
+	const auto interp = Rdna2ComputeInterpreter::Run(cap2, mem2);
+	if (!interp.ok) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: RDNA2 interp failed: %s\n",
+		             interp.error.c_str());
+		return false;
+	}
+
+	const uint32_t group_count[3] {1u, 1u, 1u};
+	const auto     mtl_res = ExecuteSpirvOnMetal(backend, spv1, group_count, 0u, in2,
+	                                             snap2.flattened_srt, push2, sdata2, {}, {},
+	                                             {}, /*safe_math=*/true);
+	if (!mtl_res.ok) {
+		std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot: Metal failed: %s\n",
+		             mtl_res.error.c_str());
+		return false;
+	}
+
+	const std::pair<const char*, uint64_t> targets[] {
+	    {"table0[114]->data0[2]", data0_base + (114ull % 4ull) * 0x1000ull},
+	    {"table1[2]",             data1_base + 2ull * 0x1000ull},
+	};
+	for (const auto& [label, target_addr] : targets) {
+		std::vector<uint8_t> rdna_out;
+		std::string          rerr;
+		if (!mem2.ExtractRange(target_addr, n_bytes, rdna_out, &rerr)) {
+			std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot (%s): ExtractRange failed: %s\n",
+			             label, rerr.c_str());
+			return false;
+		}
+		uint32_t target_desc_idx = UINT32_MAX;
+		for (const auto& b : in2) {
+			if (b.guest_address == target_addr) {
+				target_desc_idx = b.descriptor_index;
+				break;
+			}
+		}
+		auto it = mtl_res.post_buffers.find(target_desc_idx);
+		if (it == mtl_res.post_buffers.end() || it->second.size() < n_bytes) {
+			std::fprintf(stderr, "[FAIL] Synthetic_IndirectDirectorySlot (%s): missing Metal out buffer %u\n",
+			             label, target_desc_idx);
+			return false;
+		}
+		const auto diff = ClassifyBufferDiff(rdna_out, std::span<const uint8_t>(it->second).first(n_bytes));
+		if (diff.kind != BufferDiffKind::ExactMatch) {
+			std::fprintf(stderr,
+			             "[FAIL] Synthetic_IndirectDirectorySlot (%s): RDNA2 vs Metal mismatch off=0x%zx "
+			             "rdna=0x%08x mtl=0x%08x desc=%u srt_sz=%zu\n",
+			             label, diff.first_byte_offset, diff.first_exp_dw, diff.first_act_dw,
+			             target_desc_idx, snap2.flattened_srt.size());
+			return false;
+		}
+	}
+	std::printf("[PASS] %-46s (bit-identical SPIR-V across table shift, RDNA2 == Metal)\n",
+	            "Synthetic_IndirectDirectorySlot_Shift");
+	return true;
+}
+
 // -----------------------------------------------------------------------------
 // Offline Capture Differential Harness (Levels 0, 1, 2, 3)
 // -----------------------------------------------------------------------------
@@ -1954,10 +2241,19 @@ void RunLevel2Ablation(MetalBackend& backend, const CapturedComputeDispatch& cap
 }
 
 int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, bool chain_mode,
-                           bool stop_on_first_diff, bool replay_hung) {
+                           bool stop_on_first_diff, bool replay_hung, bool bvh_invariants) {
 	std::vector<CapturedComputeDispatch> captures;
 	std::string                          err;
-	if (!LoadCapturedDispatchDirectory(dir_path, captures, &err)) {
+	std::error_code path_error;
+	if (std::filesystem::is_regular_file(dir_path, path_error)) {
+		CapturedComputeDispatch capture;
+		if (LoadCapturedDispatchFile(dir_path, capture, &err)) {
+			captures.push_back(std::move(capture));
+		}
+	} else {
+		(void)LoadCapturedDispatchDirectory(dir_path, captures, &err);
+	}
+	if (captures.empty()) {
 		std::fprintf(stderr, "Failed to load captures from '%s': %s\n", dir_path.c_str(),
 		             err.c_str());
 		return 1;
@@ -1974,6 +2270,9 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 	size_t          iso_replay_failures   = 0;
 	size_t          iso_divergences       = 0;
 	size_t          iso_fast_math_diffs   = 0;
+	size_t          iso_incomplete        = 0;
+	size_t          runtime_input_diffs   = 0;
+	size_t          runtime_replay_diffs  = 0;
 	size_t          iso_qnan_sign_diffs   = 0;
 	size_t          chain_divergences     = 0;
 	size_t          chain_qnan_sign_diffs = 0;
@@ -1987,6 +2286,15 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 		            static_cast<unsigned long long>(cap.shader_hash), cap.group_count[0],
 		            cap.group_count[1], cap.group_count[2], cap.local_size[0], cap.local_size[1],
 		            cap.local_size[2], cap.wave_size);
+
+		// Track missing evidence separately from actual mismatches. Captures may
+		// intentionally lack output if the dispatch hung.
+		auto report_incomplete = [&](uint32_t descriptor, const char* reason) {
+			std::printf("  [INCOMPLETE] seq=%llu buf[%u] %s\n",
+			            static_cast<unsigned long long>(cap.seq), descriptor, reason);
+			++iso_incomplete;
+			any_divergence = true;
+		};
 
 		// Level 0A: PRE_MTLBuffer vs PRE_GuestRAM
 		for (const auto& b: cap.buffers) {
@@ -2003,6 +2311,7 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 					            "guest=0x%08x mtl=0x%08x\n",
 					            b.descriptor_index, off, exp_dw, act_dw);
 					any_divergence = true;
+					++runtime_input_diffs;
 				}
 			}
 		}
@@ -2047,6 +2356,10 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 				for (const auto& b: cap.buffers) {
 					const auto post_live = cap.Slice(b.post_mtl_offset, b.post_mtl_size);
 					auto       it        = offline_mtl.post_buffers.find(b.descriptor_index);
+					if (!post_live.empty() &&
+					    (it == offline_mtl.post_buffers.end() || it->second.size() <= b.align_adj)) {
+						report_incomplete(b.descriptor_index, "missing offline Metal output");
+					}
 					if (!post_live.empty() && it != offline_mtl.post_buffers.end() &&
 					    post_live.size() > b.align_adj &&
 					    it->second.size() > b.align_adj) {
@@ -2055,18 +2368,27 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 						const size_t n      = std::min(live_p.size(), off_p.size());
 						size_t       off    = 0;
 						uint32_t     exp_dw = 0, act_dw = 0;
-						if (!CompareByteSpans(live_p.first(n), off_p.first(n), off, exp_dw,
+						if (!CompareByteSpans(live_p, off_p.first(n), off, exp_dw,
 						                      act_dw)) {
 							std::printf("  [ISO L0 Offline_Metal vs Live_POST] MISMATCH buf[%u] "
 							            "off=0x%zx live=0x%08x offline=0x%08x\n",
 							            b.descriptor_index, off, exp_dw, act_dw);
 							any_divergence = true;
+							++runtime_replay_diffs;
 						}
 					}
 				}
 			}
 		} else if (live_post_empty) {
-			std::printf("  [ISO L0 Offline_Metal_Replay] SKIPPED (live dispatch hung; use --replay-hung)\n");
+			std::printf("  [ISO L0 Offline_Metal_Replay] SKIPPED (live output absent; use --replay-hung)\n");
+			if (!chain_mode || idx == 0 || cap.spirv.empty()) {
+				++iso_incomplete;
+				any_divergence = true;
+			}
+		} else if (cap.spirv.empty()) {
+			std::printf("  [INCOMPLETE] no captured SPIR-V; Metal replay unavailable\n");
+			++iso_incomplete;
+			any_divergence = true;
 		}
 
 		// Level 1: RDNA2 Interpreter on PRE_MTLBuffer vs MTLMathModeSafe reference
@@ -2096,6 +2418,7 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 					std::string          ex_err;
 					if (!iso_mem.ExtractRange(b.guest_address, b.guest_size, oracle_bytes,
 					                          &ex_err)) {
+						report_incomplete(b.descriptor_index, "RDNA2 output range unavailable");
 						continue;
 					}
 					const auto post_live = cap.Slice(b.post_mtl_offset, b.post_mtl_size);
@@ -2108,8 +2431,7 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 							safe_checked        = true;
 							const auto   safe_p = std::span<const uint8_t>(it->second).subspan(b.align_adj);
 							const size_t n      = std::min(oracle_bytes.size(), safe_p.size());
-							const auto   diff   = ClassifyBufferDiff(
-                                std::span<const uint8_t>(oracle_bytes).first(n), safe_p.first(n));
+							const auto   diff   = ClassifyBufferDiff(oracle_bytes, safe_p.first(n));
 							if (diff.kind == BufferDiffKind::ExactMatch) {
 								safe_exact = true;
 							} else if (diff.kind == BufferDiffKind::CanonicalQuietNaNSignOnly) {
@@ -2144,17 +2466,23 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 								any_divergence    = true;
 							}
 						}
+						if (!safe_checked) {
+							report_incomplete(b.descriptor_index, "missing safe-math Metal output");
+						}
 					}
 
 					const auto report_fast_vs_safe = [&](const char* kind_label,
 					                                     std::span<const uint8_t> fast_p) {
-						const size_t n      = std::min(oracle_bytes.size(), fast_p.size());
+						if (fast_p.size() < oracle_bytes.size()) {
+							report_incomplete(b.descriptor_index, "truncated fast-math output");
+							return;
+						}
+						const size_t n      = oracle_bytes.size();
 						size_t       off    = 0;
 						uint32_t     exp_dw = 0, act_dw = 0;
-						if (!CompareByteSpans(std::span<const uint8_t>(oracle_bytes).first(n),
-						                      fast_p.first(n), off, exp_dw, act_dw)) {
+						if (!CompareByteSpans(oracle_bytes, fast_p.first(n), off, exp_dw, act_dw)) {
 							if (safe_checked && safe_exact) {
-								std::printf("  [ISO L1 FAST_MATH_ULP_ONLY] seq=%llu buf[%u] "
+								std::printf("  [ISO L1 FAST_MATH_DEPENDENT] seq=%llu buf[%u] "
 								            "off=0x%zx rdna2=0x%08x %s=0x%08x "
 								            "(MTLMathModeSafe MATCHES 100%%)\n",
 								            static_cast<unsigned long long>(cap.seq),
@@ -2183,8 +2511,8 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 						}
 					}
 					// Level 3 invariants (only on stride==4 single-dword node arrays)
-					const uint32_t vsharp_stride = b.raw_vsharp[1] & 0x3fffu;
-					if (vsharp_stride == 4u) {
+					const uint32_t vsharp_stride = (b.raw_vsharp[1] >> 16u) & 0x3fffu;
+					if (bvh_invariants && vsharp_stride == 4u) {
 						InspectBvhInvariants(cap, "RDNA2", b.descriptor_index, 0u, oracle_bytes);
 						if (!post_live.empty()) {
 							InspectBvhInvariants(cap, "LiveMTL", b.descriptor_index, b.align_adj,
@@ -2213,6 +2541,12 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 					std::printf("  [CHAIN L1 RDNA2] BROKEN (%s)\n", chain_broken_reason.c_str());
 					any_divergence = true;
 				} else {
+					// A clean-fed Metal replay must receive the oracle PRE state, not
+					// the freshly computed POST state (important for atomics).
+					GuestMemoryView clean_oracle_input;
+					if (live_post_empty && !replay_hung && idx > 0) {
+						clean_oracle_input = chained_oracle_mem;
+					}
 					const auto chain_res = Rdna2ComputeInterpreter::Run(cap, chained_oracle_mem);
 					if (!chain_res.ok) {
 						chain_valid         = false;
@@ -2226,7 +2560,7 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 							// Live dispatch hung; check Metal using clean chained RDNA2 oracle inputs.
 							std::vector<std::vector<uint8_t>> clean_storage;
 							const auto                        clean_inputs =
-							    BuildReplayInputs(cap, &chained_oracle_mem, clean_storage);
+							    BuildReplayInputs(cap, &clean_oracle_input, clean_storage);
 							std::fflush(stdout);
 							const auto clean_mtl = ExecuteSpirvOnMetal(
 							    backend, cap.spirv, cap.group_count, cap.lds_size_dwords,
@@ -2252,12 +2586,13 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 									    it->second.size() <= b.align_adj ||
 									    !chained_oracle_mem.ExtractRange(b.guest_address,
 									                                     b.guest_size, co, &dum)) {
+										report_incomplete(b.descriptor_index, "clean-fed replay output unavailable");
+										clean_ok = false;
 										continue;
 									}
 									const auto   p    = std::span<const uint8_t>(it->second).subspan(b.align_adj);
 									const size_t n    = std::min(co.size(), p.size());
-									const auto   diff = ClassifyBufferDiff(
-									    std::span<const uint8_t>(co).first(n), p.first(n));
+									const auto   diff = ClassifyBufferDiff(co, p.first(n));
 									if (diff.kind == BufferDiffKind::CanonicalQuietNaNSignOnly) {
 										std::printf("  [CHAIN Clean-Fed Metal IEEE_QNAN_SIGN_ONLY] "
 										            "seq=%llu buf[%u] dwords=%zu off=0x%zx "
@@ -2313,13 +2648,22 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 									if (!b.written || b.guest_address == 0 || b.guest_size == 0)
 										continue;
 									auto it = chain_mtl.post_buffers.find(b.descriptor_index);
-									if (it != chain_mtl.post_buffers.end() &&
-									    it->second.size() > b.align_adj) {
-										const auto   p = std::span<const uint8_t>(it->second).subspan(b.align_adj);
-										const size_t copy_n = std::min<size_t>(p.size(), b.guest_size);
-										std::string  werr;
-										(void)chained_mtl_mem.WriteBytes(b.guest_address, p.data(),
-										                                 copy_n, &werr);
+									if (it == chain_mtl.post_buffers.end() ||
+									    it->second.size() < b.align_adj ||
+									    it->second.size() - b.align_adj < b.guest_size) {
+										report_incomplete(b.descriptor_index, "chained Metal output missing or truncated");
+										chain_valid = false;
+										chain_broken_reason = "incomplete chained Metal output";
+										break;
+									}
+									const auto p = std::span<const uint8_t>(it->second).subspan(b.align_adj);
+									std::string werr;
+									if (!chained_mtl_mem.WriteBytes(b.guest_address, p.data(),
+									                               static_cast<size_t>(b.guest_size), &werr)) {
+										report_incomplete(b.descriptor_index, "cannot carry chained Metal output");
+										chain_valid = false;
+										chain_broken_reason = werr;
+										break;
 									}
 									std::vector<uint8_t> co, cm;
 									std::string          dum;
@@ -2346,6 +2690,11 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 											seq_chain_div  = true;
 											any_divergence = true;
 										}
+									} else {
+										report_incomplete(b.descriptor_index, "chained comparison range unavailable");
+										chain_valid = false;
+										chain_broken_reason = dum;
+										break;
 									}
 								}
 								if (seq_chain_div) {
@@ -2364,16 +2713,19 @@ int RunCaptureDifferential(MetalBackend& backend, const std::string& dir_path, b
 			if (stop_on_first_diff) {
 				return 1;
 			}
-		} else if (!iso_ran_ok && stop_on_first_diff) {
+		}
+		if (any_divergence && stop_on_first_diff) {
 			return 1;
 		}
 	}
 
 	std::printf("\n=== Differential Summary (MTLMathModeSafe Reference) ===\n");
 	std::printf("  [ISOLATED] dispatches=%zu interp_failed=%zu replay_failed=%zu diverged=%zu "
-	            "fast_math_ulp=%zu qnan_sign_only=%zu\n",
+	            "fast_math_dependent=%zu qnan_sign_only=%zu incomplete=%zu\n",
 	            captures.size(), iso_interp_failures, iso_replay_failures, iso_divergences,
-	            iso_fast_math_diffs, iso_qnan_sign_diffs);
+	            iso_fast_math_diffs, iso_qnan_sign_diffs, iso_incomplete);
+	std::printf("  [RUNTIME] pre_input_mismatch=%zu live_replay_mismatch=%zu\n",
+	            runtime_input_diffs, runtime_replay_diffs);
 	if (chain_mode) {
 		std::printf("  [CHAIN]    valid=%s diverged=%zu qnan_sign_only=%zu%s%s\n",
 		            chain_valid ? "yes" : "NO", chain_divergences, chain_qnan_sign_diffs,
@@ -2391,10 +2743,11 @@ int main(int argc, char** argv) {
 	bool        chain_mode         = false;
 	bool        stop_on_first_diff = false;
 	bool        replay_hung        = false;
+	bool        bvh_invariants     = false;
 
 	for (int i = 1; i < argc; ++i) {
 		const std::string_view arg(argv[i]);
-		if (arg == "--capture-dir" && i + 1 < argc) {
+		if ((arg == "--capture-dir" || arg == "--capture-file") && i + 1 < argc) {
 			capture_dir = argv[++i];
 		} else if (arg == "--chain") {
 			chain_mode = true;
@@ -2402,10 +2755,12 @@ int main(int argc, char** argv) {
 			stop_on_first_diff = true;
 		} else if (arg == "--replay-hung") {
 			replay_hung = true;
+		} else if (arg == "--bvh-invariants") {
+			bvh_invariants = true;
 		} else {
 			std::fprintf(stderr,
-			             "Usage: %s [--capture-dir <path> [--chain] [--stop-on-first-diff] "
-			             "[--replay-hung]]\n",
+			             "Usage: %s [(--capture-dir <path> | --capture-file <file>) [--chain] [--stop-on-first-diff] "
+			             "[--replay-hung] [--bvh-invariants]]\n",
 			             argv[0]);
 			return 2;
 		}
@@ -2420,10 +2775,10 @@ int main(int argc, char** argv) {
 
 	if (!capture_dir.empty()) {
 		return RunCaptureDifferential(*backend, capture_dir, chain_mode, stop_on_first_diff,
-		                              replay_hung);
+		                              replay_hung, bvh_invariants);
 	}
 
-	bool ok = true;
+	bool ok = TestBufferDiffClassifier();
 	ok &= TestWave64BallotCSelectReadfirstlane(*backend);
 	ok &= TestLdsAddRtnBarrierCompaction(*backend, 32u);
 	ok &= TestLdsAddRtnBarrierCompaction(*backend, 64u);
@@ -2433,6 +2788,7 @@ int main(int argc, char** argv) {
 	ok &= TestSdwaSourceAndDestinationModifiers(*backend);
 	ok &= TestSafeMathReciprocalAndQNaNSign(*backend);
 	ok &= TestVopcF16And16BitSdwaCompares(*backend);
+	ok &= TestIndirectDirectorySlotSpirvAndMetalStability(*backend);
 
 	if (!ok) {
 		std::fprintf(stderr, "shader_differential_tests FAILED\n");

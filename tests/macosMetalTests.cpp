@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -105,13 +106,16 @@ void TestMetalMeshShaderPipelineCompile() {
 	}
 }
 
-void TestAllEmbeddedSpirvShadersToMetal() {
+void TestAllEmbeddedSpirvShadersToMetal(bool compile_on_device = true) {
 	const char* test = "AllEmbeddedSpirvShadersToMetal";
 	std::string error;
-	auto        metal = Libs::Graphics::MetalBackend::Create(&error);
-	Check(test, metal != nullptr, error);
-	if (metal == nullptr) {
-		return;
+	std::unique_ptr<Libs::Graphics::MetalBackend> metal;
+	if (compile_on_device) {
+		metal = Libs::Graphics::MetalBackend::Create(&error);
+		Check(test, metal != nullptr, error);
+		if (!metal) {
+			return;
+		}
 	}
 
 	struct NamedSpirv {
@@ -154,6 +158,10 @@ void TestAllEmbeddedSpirvShadersToMetal() {
 		if (!translated.ok) {
 			continue;
 		}
+		if (!compile_on_device) {
+			++compiled;
+			continue;
+		}
 		std::string compile_err;
 		const bool  ok = metal->CompileTranslatedShader(translated, &compile_err);
 		Check(test, ok,
@@ -164,7 +172,9 @@ void TestAllEmbeddedSpirvShadersToMetal() {
 		}
 	}
 	if (compiled == sizeof(shaders) / sizeof(shaders[0])) {
-		std::printf("[host]    SPIRV-Cross -> MSL + Metal compile (%u/%u shaders) ok\n", compiled,
+		std::printf("[host]    %s (%u/%u shaders) ok\n",
+		            compile_on_device ? "SPIRV-Cross -> MSL + Metal compile" : "SPIRV-Cross -> MSL translation",
+		            compiled,
 		            static_cast<unsigned>(sizeof(shaders) / sizeof(shaders[0])));
 	}
 }
@@ -257,7 +267,16 @@ void TestMetalTexturedPresentFromSpirv() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+	// Hosted CI can verify shader translation without claiming GPU execution.
+	if (argc == 2 && std::string_view(argv[1]) == "--translate-only") {
+		TestAllEmbeddedSpirvShadersToMetal(false);
+		return g_failed_tests == 0 ? 0 : 1;
+	}
+	if (argc != 1) {
+		std::fprintf(stderr, "Usage: %s [--translate-only]\n", argv[0]);
+		return 2;
+	}
 	TestMetalDeviceAndCapabilities();
 	TestMetalComputeUnifiedMemory();
 	TestMetalMeshShaderPipelineCompile();

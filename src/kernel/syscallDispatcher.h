@@ -15,8 +15,9 @@ namespace Kyty::Libs::LibKernel {
 // ---------------------------------------------------------------------------
 // Guest syscall dispatcher.
 //
-// KytyPlus runs guest x86-64 code natively on the host CPU (see loader/jit.h),
-// so a guest `syscall` instruction has no implicit trap target. PS4 (Orbis) and
+// The current execution engine enters guest x86-64 code directly (see loader/jit.h).
+// On Apple Silicon the x86-64 host process runs under Rosetta, not an ARM64 guest
+// translation engine. A guest `syscall` instruction has no implicit trap target. PS4 (Orbis) and
 // PS5 (Prospero) both use the x86-64 `syscall` instruction with the syscall
 // number in rax and arguments in rdi/rsi/rdx/r10/r8/r9 (System V AMD64).
 //

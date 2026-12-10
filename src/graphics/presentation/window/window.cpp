@@ -22,9 +22,11 @@
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/windowInternal.h"
 #if defined(__APPLE__)
+#include "graphics/presentation/presenter.h"
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/gpu_video_out_overlay_spv.h"
 #include "graphics/metal/metalShaderTranslator.h"
+#include "kernel/memory.h"
 #endif
 #include "kytyGitVersion.h"
 #include "libs/controller.h"
@@ -824,6 +826,31 @@ uint32_t WindowContext::InitialWindowFlags(bool fullscreen) noexcept {
 	return flags;
 }
 
+#if defined(__APPLE__)
+void WindowContext::CreateMetal() {
+	std::string err;
+	metal_backend = MetalBackend::Create(&err);
+	if (metal_backend == nullptr) {
+		EXIT("Could not initialize Metal backend: %s\n", err.c_str());
+	}
+	if (!metal_backend->AttachWindow(window, graphic_ctx.screen_width,
+	                                 graphic_ctx.screen_height, &err)) {
+		EXIT("Could not attach Metal layer to window: %s\n", err.c_str());
+	}
+	const auto& caps = metal_backend->Capabilities();
+	LOGF("Metal device: %s (UMA=%d apple8=%d apple9=%d metal3=%d metal4=%d mesh=%d)\n",
+	     caps.name.c_str(), caps.has_unified_memory ? 1 : 0, caps.supports_apple8 ? 1 : 0,
+	     caps.supports_apple9 ? 1 : 0, caps.supports_metal3 ? 1 : 0,
+	     caps.supports_metal4 ? 1 : 0, caps.supports_mesh_shaders ? 1 : 0);
+
+	graphic_ctx.InitializeMetalContext(*metal_backend);
+	render_context = std::make_unique<RenderContext>(graphic_ctx);
+	LibKernel::Memory::InstallGpuResources(render_context.get());
+	presenter = std::make_unique<Presenter>(*this, 0);
+}
+#endif
+
+
 Presenter& WindowInit(uint32_t width, uint32_t height) {
 	EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread());
 	EXIT_IF(g_window != nullptr);
@@ -889,7 +916,7 @@ bool WindowMetalSmoke(uint32_t width, uint32_t height, uint32_t frames) {
 	if (std::getenv("KYTY_BORDERLESS") != nullptr) {
 		window_flags |= static_cast<uint32_t>(SDL_WINDOW_BORDERLESS);
 	}
-	SDL_Window* win = SDL_CreateWindow("KytyPlus Metal", static_cast<int>(width),
+	SDL_Window* win = SDL_CreateWindow("Metal renderer smoke test", static_cast<int>(width),
 	                                   static_cast<int>(height), window_flags);
 	if (win == nullptr) {
 		LOGF("WindowMetalSmoke: SDL_CreateWindow failed: %s\n", SDL_GetError());

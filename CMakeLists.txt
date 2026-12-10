@@ -10,7 +10,23 @@ if(NOT KYTY_GENERATOR_IS_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
 	set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
 endif()
 
+option(KYTY_METAL_HOST_ONLY "Build native macOS Metal host tests only (no guest CPU execution)" OFF)
+if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_OSX_ARCHITECTURES)
+	if(KYTY_METAL_HOST_ONLY)
+		set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "macOS target architecture")
+	else()
+		set(CMAKE_OSX_ARCHITECTURES x86_64 CACHE STRING "macOS target architecture")
+	endif()
+endif()
+
 project(Kyty)
+if(KYTY_METAL_HOST_ONLY)
+	if(NOT APPLE OR NOT CMAKE_OSX_ARCHITECTURES MATCHES "^(x86_64|arm64)$")
+		message(FATAL_ERROR "KYTY_METAL_HOST_ONLY supports one macOS architecture: x86_64 or arm64")
+	endif()
+elseif(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+	message(FATAL_ERROR "The guest CPU requires x86_64. Select x86_64 (Rosetta on Apple Silicon), or use KYTY_METAL_HOST_ONLY for native ARM64 host tests.")
+endif()
 
 if(APPLE)
 	enable_language(OBJCXX)
@@ -172,6 +188,11 @@ configure_file(
   ${PROJECT_BINARY_DIR}/cmake_config.h
   )
 
+if(KYTY_METAL_HOST_ONLY)
+	include(cmake/MetalHostOnly.cmake)
+	return()
+endif()
+
 find_package(Git)
 
 add_custom_target(KytyGitVersion
@@ -276,82 +297,9 @@ if(APPLE)
 	)
 endif()
 
-find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
-set(gpu_tiler_shader_dir "${KYTY_SOURCE_DIR}/graphics/host_gpu/shaders")
-set(gpu_tiler_generated_dir "${PROJECT_BINARY_DIR}/gpu_tiler_shaders")
-set(gpu_tiler_shader_names
-	standard256
-	standard4
-	standard4_3d
-	standard64
-	standard64_3d
-	prt
-	prt_3d
-	render_target
-	depth
-	promote_d16
-	demote_d16
-	color_transform
-)
-file(GLOB gpu_tiler_shader_includes CONFIGURE_DEPENDS "${gpu_tiler_shader_dir}/gpu_tiler_*.inc")
-foreach(shader_name IN LISTS gpu_tiler_shader_names)
-	set(shader_source "${gpu_tiler_shader_dir}/gpu_tiler_${shader_name}.comp")
-	set(shader_spv "${gpu_tiler_generated_dir}/gpu_tiler_${shader_name}.spv")
-	set(shader_header "${gpu_tiler_generated_dir}/gpu_tiler_${shader_name}_spv.h")
-	string(TOUPPER "GPU_TILER_${shader_name}_SPV" shader_symbol)
-	add_custom_command(
-		OUTPUT "${shader_header}"
-		COMMAND ${CMAKE_COMMAND} -E make_directory "${gpu_tiler_generated_dir}"
-		COMMAND "${KYTY_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 -Os
-		        "-I${gpu_tiler_shader_dir}" -o "${shader_spv}" "${shader_source}"
-		COMMAND ${CMAKE_COMMAND} -DINPUT=${shader_spv} -DOUTPUT=${shader_header}
-		        -DSYMBOL=${shader_symbol} -P "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
-		DEPENDS "${shader_source}" ${gpu_tiler_shader_includes}
-		VERBATIM
-	)
-	list(APPEND gpu_tiler_shader_headers "${shader_header}")
-endforeach()
-
-set(fault_buffer_shader_source "${gpu_tiler_shader_dir}/fault_buffer_process.comp")
-set(fault_buffer_shader_spv "${gpu_tiler_generated_dir}/fault_buffer_process.spv")
-set(fault_buffer_shader_header "${gpu_tiler_generated_dir}/fault_buffer_process_spv.h")
-add_custom_command(
-	OUTPUT "${fault_buffer_shader_header}"
-	COMMAND ${CMAKE_COMMAND} -E make_directory "${gpu_tiler_generated_dir}"
-	COMMAND "${KYTY_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 -Os
-	        -DCACHING_PAGEBITS=14 -DMAX_PAGE_FAULTS=1024
-	        -o "${fault_buffer_shader_spv}" "${fault_buffer_shader_source}"
-	COMMAND ${CMAKE_COMMAND} -DINPUT=${fault_buffer_shader_spv} -DOUTPUT=${fault_buffer_shader_header}
-	        -DSYMBOL=FAULT_BUFFER_PROCESS_SPV -P "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
-	DEPENDS "${fault_buffer_shader_source}"
-	VERBATIM
-)
-list(APPEND kyty_emulator_src "${fault_buffer_shader_header}")
-list(APPEND kyty_emulator_src ${gpu_tiler_shader_headers})
-
-set(gpu_blit_generated_dir "${PROJECT_BINARY_DIR}/gpu_blit_shaders")
-function(add_gpu_blit_shader shader_name shader_file)
-	set(shader_source "${gpu_tiler_shader_dir}/${shader_file}")
-	set(shader_spv "${gpu_blit_generated_dir}/${shader_name}.spv")
-	set(shader_header "${gpu_blit_generated_dir}/${shader_name}_spv.h")
-	string(TOUPPER "${shader_name}_SPV" shader_symbol)
-	add_custom_command(
-		OUTPUT "${shader_header}"
-		COMMAND ${CMAKE_COMMAND} -E make_directory "${gpu_blit_generated_dir}"
-		COMMAND "${KYTY_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 -Os ${ARGN}
-		        "-I${gpu_tiler_shader_dir}" -o "${shader_spv}" "${shader_source}"
-		COMMAND ${CMAKE_COMMAND} -DINPUT=${shader_spv} -DOUTPUT=${shader_header}
-		        -DSYMBOL=${shader_symbol} -P "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
-		DEPENDS "${shader_source}"
-		VERBATIM
-	)
-	set(gpu_blit_shader_headers ${gpu_blit_shader_headers} "${shader_header}" PARENT_SCOPE)
-endfunction()
-add_gpu_blit_shader(gpu_blit_fs_triangle gpu_blit_fs_triangle.vert)
-add_gpu_blit_shader(gpu_blit_color_to_ms_depth gpu_blit_color_to_ms_depth.frag)
-add_gpu_blit_shader(gpu_video_out_overlay gpu_video_out_overlay.frag)
-add_gpu_blit_shader(gpu_imgui_hdr gpu_video_out_overlay.frag -DIMGUI_HDR=1)
-list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})
+include(cmake/GeneratedShaders.cmake)
+list(APPEND kyty_emulator_src "${fault_buffer_shader_header}" ${gpu_tiler_shader_headers}
+	${gpu_blit_shader_headers} ${fsr_shader_headers})
 
 list(APPEND kyty_emulator_src
 	"${KYTY_SOURCE_DIR}/emulator.h"
@@ -361,25 +309,6 @@ list(APPEND kyty_emulator_src
 	"${KYTY_SOURCE_DIR}/platformDispatch.cpp"
 	"${KYTY_SOURCE_DIR}/shadps4Embedder.cpp")
 
-# KytyPlus FSR headers must be generated before compiling the upscaler.
-set(fsr_generated_dir "${PROJECT_BINARY_DIR}/fsr_shaders")
-foreach(shader_name fsr_easu fsr_rcas)
-	set(shader_source "${gpu_tiler_shader_dir}/${shader_name}.comp")
-	set(shader_spv "${fsr_generated_dir}/${shader_name}.spv")
-	set(shader_header "${fsr_generated_dir}/${shader_name}_spv.h")
-	string(TOUPPER "${shader_name}_SPV" shader_symbol)
-	add_custom_command(OUTPUT "${shader_header}"
-		COMMAND ${CMAKE_COMMAND} -E make_directory "${fsr_generated_dir}"
-		COMMAND "${KYTY_GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 -Os
-			"-I${gpu_tiler_shader_dir}" -o "${shader_spv}" "${shader_source}"
-		COMMAND ${CMAKE_COMMAND} -DINPUT=${shader_spv} -DOUTPUT=${shader_header}
-			-DSYMBOL=${shader_symbol} -P "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
-		DEPENDS "${shader_source}" "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
-		VERBATIM)
-	list(APPEND fsr_shader_headers "${shader_header}")
-endforeach()
-add_custom_target(fsr_shaders DEPENDS ${fsr_shader_headers})
-list(APPEND kyty_emulator_src ${fsr_shader_headers})
 list(REMOVE_DUPLICATES kyty_emulator_src)
 
 if (KYTY_CLANG_CL)
@@ -458,7 +387,19 @@ function(configure_macos_guest_address_space target)
 endfunction()
 
 add_kyty_full_emulator_test(shader_cfg_tests "${KYTY_TESTS_DIR}/shaderCfgTests.cpp")
-add_kyty_full_emulator_test(shader_differential_tests "${KYTY_TESTS_DIR}/shaderDifferentialTests.cpp")
+if(APPLE)
+	add_kyty_full_emulator_test(shader_differential_tests "${KYTY_TESTS_DIR}/shaderDifferentialTests.cpp")
+endif()
+
+add_executable(shader_capture_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/ShaderCaptureTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/diag/computeCapture.cpp"
+)
+target_include_directories(shader_capture_tests PRIVATE ${inc_headers})
+target_link_libraries(shader_capture_tests fmt::fmt nlohmann_json::nlohmann_json)
+if(NOT KYTY_CLANG_CL)
+	target_compile_options(shader_capture_tests PRIVATE -fexceptions)
+endif()
 
 add_executable(scalar_provenance_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ScalarProvenanceTests.cpp"
@@ -680,6 +621,10 @@ if(NOT KYTY_CLANG_CL)
 endif()
 
 if(BUILD_TESTING)
+	add_test(NAME emulator_cli_regression
+		COMMAND ${CMAKE_COMMAND} -DEMULATOR=$<TARGET_FILE:kyty_emulator>
+			-DTEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli-regression
+			-P ${KYTY_TESTS_DIR}/EmulatorCliRegression.cmake)
 	add_test(NAME emulator_user_name_cli
 	         COMMAND $<TARGET_FILE:kyty_emulator> --help --user-name 1234567890123456)
 	add_test(NAME emulator_user_name_too_long
@@ -692,6 +637,11 @@ if(BUILD_TESTING)
 	set_tests_properties(emulator_present_mode_invalid PROPERTIES WILL_FAIL TRUE)
 	add_test(NAME ime_dialog COMMAND $<TARGET_FILE:ime_dialog_tests>)
 	add_test(NAME shader_cfg COMMAND $<TARGET_FILE:shader_cfg_tests>)
+	add_test(NAME shader_capture COMMAND $<TARGET_FILE:shader_capture_tests>)
+	if(APPLE)
+		add_test(NAME shader_differential COMMAND $<TARGET_FILE:shader_differential_tests>)
+		set_tests_properties(shader_differential PROPERTIES TIMEOUT 180 LABELS "metal;synthetic;gpu")
+	endif()
 	add_test(NAME scalar_provenance COMMAND $<TARGET_FILE:scalar_provenance_tests>)
 	add_test(NAME image_page_table COMMAND $<TARGET_FILE:image_page_table_tests>)
 	add_test(NAME memory_tracker COMMAND $<TARGET_FILE:memory_tracker_tests>)
@@ -699,6 +649,7 @@ if(BUILD_TESTING)
 	add_test(NAME archive_file COMMAND $<TARGET_FILE:archive_file_tests>)
 	add_test(NAME trophy_system COMMAND $<TARGET_FILE:trophy_system_tests>)
 	add_test(NAME avplayer_file COMMAND $<TARGET_FILE:avplayer_file_tests>)
+	add_test(NAME avplayer_stream COMMAND $<TARGET_FILE:avplayer_file_tests> --stream-only)
 	add_test(NAME vdecsw COMMAND $<TARGET_FILE:vdecsw_tests>)
 	add_test(NAME bit_array COMMAND $<TARGET_FILE:bit_array_tests>)
 	add_test(NAME lru_cache COMMAND $<TARGET_FILE:lru_cache_tests>)
@@ -767,10 +718,17 @@ if(BUILD_TESTING)
 	add_test(NAME buffer_cache_ranges
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --buffer-cache-range-only)
 
+	# GPU-independent hosted CI subset. Real-device checks remain registered.
+	set_tests_properties(
+		emulator_cli_regression emulator_user_name_cli emulator_user_name_too_long emulator_present_mode_cli
+		emulator_present_mode_invalid shader_capture scalar_provenance image_page_table
+		archive_file avplayer_stream bit_array lru_cache shader_vertex_metadata
+		resource_materialization resource_tracking sync_on_address event_queue_lifetime
+		PROPERTIES LABELS "host-cpu")
 	add_custom_target(kyty_tests DEPENDS
 		ime_dialog_tests
 		shader_cfg_tests
-		shader_differential_tests
+		shader_capture_tests
 		scalar_provenance_tests
 		image_page_table_tests
 		memory_tracker_tests
@@ -801,6 +759,9 @@ if(BUILD_TESTING)
 		save_data_dialog_tests
 		http_uri_parse_tests
 	)
+	if(APPLE)
+		add_dependencies(kyty_tests shader_differential_tests)
+	endif()
 endif()
 
 # Test Darwin signal-context restoration for SSE4a instructions.
@@ -815,82 +776,18 @@ if(APPLE AND (CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" OR
 	target_include_directories(macos_sse4a_tests PRIVATE ${inc_headers})
 	if(BUILD_TESTING)
 		add_test(NAME macos_sse4a COMMAND $<TARGET_FILE:macos_sse4a_tests>)
-		set_tests_properties(macos_sse4a PROPERTIES TIMEOUT 15)
+		set_tests_properties(macos_sse4a PROPERTIES TIMEOUT 15 LABELS "rosetta")
 		add_dependencies(kyty_tests macos_sse4a_tests)
 	endif()
 endif()
 
-if(APPLE)
-	add_executable(macos_metal_tests EXCLUDE_FROM_ALL
-		"${KYTY_TESTS_DIR}/macosMetalTests.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalContext.mm"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalShaderTranslator.cpp"
-		${gpu_tiler_shader_headers}
-		"${fault_buffer_shader_header}"
-		${gpu_blit_shader_headers}
-		${fsr_shader_headers}
-	)
-	set_source_files_properties(
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalContext.mm"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalRuntime.mm"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalFormat.mm"
-		PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-fno-exceptions;-fno-rtti;-Wall"
-	)
-	target_link_libraries(macos_metal_tests
-		common
-		SDL3::SDL3-static
-		spirv-cross-msl
-		"-framework Metal"
-		"-framework QuartzCore"
-		"-framework Foundation"
-	)
-	target_include_directories(macos_metal_tests PRIVATE ${inc_headers})
-	add_dependencies(macos_metal_tests fsr_shaders)
-	if(BUILD_TESTING)
-		add_test(NAME macos_metal COMMAND $<TARGET_FILE:macos_metal_tests>)
-		set_tests_properties(macos_metal PROPERTIES TIMEOUT 30)
-		add_dependencies(kyty_tests macos_metal_tests)
-	endif()
-
-	add_executable(macos_metal_hito2_tests EXCLUDE_FROM_ALL
-		"${KYTY_TESTS_DIR}/macosMetalHito2Tests.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalContext.mm"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalRuntime.mm"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalFormat.mm"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalShaderTranslator.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalShaderAbi.cpp"
-		${gpu_tiler_shader_headers}
-		"${fault_buffer_shader_header}"
-		${gpu_blit_shader_headers}
-		${fsr_shader_headers}
-	)
-	set_source_files_properties(
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalContext.mm"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalRuntime.mm"
-		"${KYTY_SOURCE_DIR}/graphics/metal/metalFormat.mm"
-		PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-fno-exceptions;-fno-rtti;-Wall"
-	)
-	target_link_libraries(macos_metal_hito2_tests
-		common
-		Vulkan::Headers
-		SDL3::SDL3-static
-		spirv-cross-msl
-		spirv-tools
-		"-framework Metal"
-		"-framework QuartzCore"
-		"-framework Foundation"
-	)
-	target_include_directories(macos_metal_hito2_tests PRIVATE ${inc_headers})
-	add_dependencies(macos_metal_hito2_tests fsr_shaders)
-	if(BUILD_TESTING)
-		add_test(NAME macos_metal_hito2 COMMAND $<TARGET_FILE:macos_metal_hito2_tests>)
-		set_tests_properties(macos_metal_hito2 PROPERTIES TIMEOUT 30)
-		add_dependencies(kyty_tests macos_metal_hito2_tests)
-	endif()
-endif()
+include(cmake/MetalHostTests.cmake)
 
 add_executable(kyty_emulator "${KYTY_SOURCE_DIR}/main.cpp" ${kyty_emulator_src})
 add_dependencies(kyty_emulator fsr_shaders)
+if(BUILD_TESTING)
+	add_dependencies(kyty_tests kyty_emulator)
+endif()
 include("${KYTY_SOURCE_DIR}/shadps4_bundle.cmake")
 configure_macos_guest_address_space(kyty_emulator)
 
