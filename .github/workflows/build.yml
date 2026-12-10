@@ -1,11 +1,12 @@
-name: Build and Release KytyPlus
+name: Legacy cross-platform packaging (manual)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
-  pull_request:
+    inputs:
+      bundle_moltenvk:
+        description: Include optional Vulkan reference runtime on macOS
+        type: boolean
+        default: false
 
 env:
   KYTY_BUILD_ORIGIN: ${{ github.repository != 'Coder787-source/KytyPlus' && 'Fork' || github.event_name == 'push' && 'Official' || 'Source' }}
@@ -270,7 +271,8 @@ jobs:
             --entitlements src/macos_jit.entitlements \
             _Build/macos/install/kyty_emulator
 
-      - name: Bundle MoltenVK
+      - name: Bundle MoltenVK (optional reference runtime)
+        if: inputs.bundle_moltenvk
         shell: bash
         env:
           MOLTENVK_VERSION: v1.4.2
@@ -330,12 +332,13 @@ jobs:
         run: |
           file _Build/macos/install/KytyPlus.app/Contents/MacOS/KytyPlus
           file _Build/macos/install/kyty_emulator
-          file _Build/macos/install/libMoltenVK.dylib
           lipo _Build/macos/install/KytyPlus.app/Contents/MacOS/KytyPlus -verify_arch x86_64
           lipo _Build/macos/install/kyty_emulator -verify_arch x86_64
-          lipo _Build/macos/install/libMoltenVK.dylib -verify_arch x86_64
           codesign --verify --strict _Build/macos/install/kyty_emulator
-          codesign --verify --strict _Build/macos/install/libMoltenVK.dylib
+          if test -e _Build/macos/install/libMoltenVK.dylib; then
+            lipo _Build/macos/install/libMoltenVK.dylib -verify_arch x86_64
+            codesign --verify --strict _Build/macos/install/libMoltenVK.dylib
+          fi
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4

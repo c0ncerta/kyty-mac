@@ -1,0 +1,92 @@
+name: macOS build and host checks
+
+on:
+  pull_request:
+  push:
+    branches: [main, macos-metal-work, "reorganization/**"]
+  workflow_dispatch:
+    inputs:
+      run_hardware_tests:
+        description: Run full CTest on an explicitly tagged physical Apple Silicon runner
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  hosted:
+    runs-on: macos-15
+    name: ${{ matrix.preset }} (hosted, CPU checks)
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [macos-rosetta-release, macos-arm64-metal-tests]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Select Xcode 26
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode_path="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -n 1)"
+          test -n "$xcode_path"
+          sudo xcode-select --switch "$xcode_path/Contents/Developer"
+          xcodebuild -version
+      - name: Install tools
+        run: brew install cmake ninja glslang
+      - name: Verify Apple Silicon runner
+        run: test "$(uname -m)" = arm64
+      - name: Install Rosetta if needed
+        if: matrix.preset == 'macos-rosetta-release'
+        run: |
+          if ! arch -x86_64 /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 /usr/bin/true
+      - name: Configure
+        run: cmake --preset '${{ matrix.preset }}'
+      - name: Compile
+        run: cmake --build --preset '${{ matrix.preset }}' --parallel 3
+      - name: Verify architecture
+        run: |
+          if [ '${{ matrix.preset }}' = macos-arm64-metal-tests ]; then
+            lipo -verify_arch arm64 _Build/macos-arm64-metal-tests/macos_metal_tests
+            test ! -e _Build/macos-arm64-metal-tests/kyty_emulator
+          else
+            lipo -verify_arch x86_64 _Build/macos-rosetta-release/kyty_emulator
+            codesign --verify --strict _Build/macos-rosetta-release/kyty_emulator
+          fi
+      - name: Run device-independent tests
+        run: ctest --preset '${{ matrix.preset }}' -L host-cpu --output-on-failure
+      - name: Report validation limits
+        if: always()
+        run: |
+          echo 'Hosted build checks CPU/translation only; GPU execution and game compatibility are not validated.' >> "$GITHUB_STEP_SUMMARY"
+
+  hardware:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_hardware_tests
+    runs-on: [self-hosted, macOS, ARM64, metal-gpu]
+    name: Physical Apple Silicon full CTest
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [macos-rosetta-release, macos-arm64-metal-tests]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Verify runner and toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          cmake --version
+          ninja --version
+          glslangValidator --version
+      - name: Configure
+        run: cmake --preset '${{ matrix.preset }}'
+      - name: Compile
+        run: cmake --build --preset '${{ matrix.preset }}' --parallel 3
+      - name: Full hardware tests
+        run: ctest --preset '${{ matrix.preset }}' --output-on-failure

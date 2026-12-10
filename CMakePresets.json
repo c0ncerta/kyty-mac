@@ -1,0 +1,63 @@
+{
+  "version": 5,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "macos-common",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/_Build/${presetName}",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "BUILD_TESTING": true,
+        "KYTY_BUILD_LAUNCHER": false,
+        "KYTY_BUNDLE_SHADPS4": false
+      }
+    },
+    {
+      "name": "macos-rosetta-release",
+      "displayName": "macOS Release (x86-64 guest via Rosetta)",
+      "inherits": "macos-common",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CMAKE_OSX_ARCHITECTURES": "x86_64" }
+    },
+    {
+      "name": "macos-rosetta-debug",
+      "displayName": "macOS Debug (x86-64 guest via Rosetta)",
+      "inherits": "macos-common",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_OSX_ARCHITECTURES": "x86_64" }
+    },
+    {
+      "name": "macos-rosetta-diagnostics",
+      "displayName": "macOS Diagnostics (optimized with debug info, x86-64)",
+      "inherits": "macos-common",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_OSX_ARCHITECTURES": "x86_64",
+        "CMAKE_INTERPROCEDURAL_OPTIMIZATION": false
+      }
+    },
+    {
+      "name": "macos-arm64-metal-tests",
+      "displayName": "macOS ARM64 Metal host tests (not an emulator)",
+      "inherits": "macos-common",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "KYTY_METAL_HOST_ONLY": true
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "macos-rosetta-release", "configurePreset": "macos-rosetta-release", "targets": ["kyty_emulator", "kyty_tests"] },
+    { "name": "macos-rosetta-debug", "configurePreset": "macos-rosetta-debug", "targets": ["kyty_emulator", "kyty_tests"] },
+    { "name": "macos-rosetta-diagnostics", "configurePreset": "macos-rosetta-diagnostics", "targets": ["kyty_emulator", "kyty_tests"] },
+    { "name": "macos-arm64-metal-tests", "configurePreset": "macos-arm64-metal-tests", "targets": ["kyty_tests"] }
+  ],
+  "testPresets": [
+    { "name": "macos-rosetta-release", "configurePreset": "macos-rosetta-release", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
+    { "name": "macos-rosetta-debug", "configurePreset": "macos-rosetta-debug", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
+    { "name": "macos-rosetta-diagnostics", "configurePreset": "macos-rosetta-diagnostics", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} },
+    { "name": "macos-arm64-metal-tests", "configurePreset": "macos-arm64-metal-tests", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"} }
+  ]
+}
